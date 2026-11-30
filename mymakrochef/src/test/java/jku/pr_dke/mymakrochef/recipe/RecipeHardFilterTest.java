@@ -3,6 +3,7 @@ package jku.pr_dke.mymakrochef.recipe;
 import jku.pr_dke.mymakrochef.chat.ChatController.ChatRequest;
 import jku.pr_dke.mymakrochef.chat.ChatService;
 import jku.pr_dke.mymakrochef.chat.TraceWriter;
+import jku.pr_dke.mymakrochef.retrieval.RetrievalService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
@@ -90,6 +91,36 @@ class RecipeHardFilterTest {
         assertTrue(RecipeHardFilter.matches(recipe, vegetarian));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"low sodium chicken broth", "beef stock", "anchovies", "fish sauce", "bacon"})
+    void meatOrFishExcludesWronglyTaggedRecipes(String ingredient) {
+        Recipe recipe = taggedRecipe("vegan", "rice", ingredient);
+        assertFalse(RecipeHardFilter.matches(recipe, filters(RecipeFilters.Diet.VEGETARIAN, null, null)));
+        assertFalse(RecipeHardFilter.matches(recipe, filters(RecipeFilters.Diet.VEGAN, null, null)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"butter", "eggs", "milk", "heavy cream", "parmesan cheese", "honey"})
+    void animalProductsExcludeVeganButNotVegetarian(String ingredient) {
+        Recipe recipe = taggedRecipe("vegan", "rice", ingredient);
+        assertFalse(RecipeHardFilter.matches(recipe, filters(RecipeFilters.Diet.VEGAN, null, null)));
+        assertTrue(RecipeHardFilter.matches(recipe, filters(RecipeFilters.Diet.VEGETARIAN, null, null)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"vegetarian bacon", "soy chorizo", "coconut milk", "peanut butter",
+            "cream of tartar", "eggplant", "butternut squash", "hamburger buns", "vegetable broth"})
+    void plantIngredientsWithSimilarNamesStayVegan(String ingredient) {
+        Recipe recipe = taggedRecipe("vegan", "rice", ingredient);
+        assertTrue(RecipeHardFilter.matches(recipe, filters(RecipeFilters.Diet.VEGAN, null, null)));
+    }
+
+    @Test
+    void ingredientsDoNotReplaceMissingDietTag() {
+        Recipe recipe = taggedRecipe("easy", "rice", "beans");
+        assertFalse(RecipeHardFilter.matches(recipe, filters(RecipeFilters.Diet.VEGAN, null, null)));
+    }
+
     @Test
     void preparationTimeRequiresKnownNonNegativeValueWithinLimit() {
         Recipe recipe = recipe();
@@ -127,7 +158,7 @@ class RecipeHardFilterTest {
         TraceWriter traces = mock(TraceWriter.class, withSettings().mockMaker(MockMakers.SUBCLASS));
         when(builder.build()).thenReturn(client);
         when(repository.findAll()).thenReturn(List.of(recipe()));
-        ChatService service = new ChatService(repository, builder, traces, "test");
+        ChatService service = new ChatService(new RetrievalService(repository), builder, traces, "test");
 
         var response = service.answer(new ChatRequest("rice", List.of(), filters(null, null, 10)));
 
@@ -149,7 +180,7 @@ class RecipeHardFilterTest {
         Recipe accepted = recipe();
         when(repository.findAll()).thenReturn(List.of(rejected, rejected, rejected, accepted));
 
-        var response = new ChatService(repository, builder, traces, "test")
+        var response = new ChatService(new RetrievalService(repository), builder, traces, "test")
                 .answer(new ChatRequest("rice", List.of(), filters(null, null, 30)));
 
         assertEquals(1, response.recipes().size());
@@ -158,6 +189,22 @@ class RecipeHardFilterTest {
 
     private static RecipeFilters filters(RecipeFilters.Diet diet, RecipeFilters.Range calories, Integer minutes) {
         return new RecipeFilters(diet, calories, null, null, null, minutes);
+    }
+
+    private static Recipe taggedRecipe(String tagName, String... ingredientNames) {
+        Recipe recipe = recipe();
+        recipe.getIngredients().clear();
+        Tag tag = new Tag();
+        ReflectionTestUtils.setField(tag, "name", tagName);
+        recipe.getTags().add(tag);
+        for (String name : ingredientNames) {
+            Ingredient ingredient = new Ingredient();
+            ReflectionTestUtils.setField(ingredient, "name", name);
+            RecipeIngredient line = new RecipeIngredient();
+            ReflectionTestUtils.setField(line, "ingredient", ingredient);
+            recipe.getIngredients().add(line);
+        }
+        return recipe;
     }
 
     private static Recipe recipe() {

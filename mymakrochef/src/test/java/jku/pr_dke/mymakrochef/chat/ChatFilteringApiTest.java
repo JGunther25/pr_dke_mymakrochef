@@ -5,6 +5,7 @@ import jku.pr_dke.mymakrochef.recipe.Recipe;
 import jku.pr_dke.mymakrochef.recipe.RecipeIngredient;
 import jku.pr_dke.mymakrochef.recipe.RecipeRepository;
 import jku.pr_dke.mymakrochef.recipe.Tag;
+import jku.pr_dke.mymakrochef.retrieval.RetrievalService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -38,7 +39,7 @@ class ChatFilteringApiTest {
         when(builder.build()).thenReturn(client);
         when(client.prompt()).thenThrow(new IllegalStateException("Model disabled for API tests"));
         mvc = MockMvcBuilders.standaloneSetup(new ChatController(
-                new ChatService(repository, builder, traces, "test"))).build();
+                new ChatService(new RetrievalService(repository), builder, traces, "test"))).build();
     }
 
     @Test
@@ -50,6 +51,18 @@ class ChatFilteringApiTest {
                 .andExpect(jsonPath("$.recipes.length()").value(1))
                 .andExpect(jsonPath("$.recipes[0].id").value(1))
                 .andExpect(jsonPath("$.recipes[0].ingredients[0]").value("100 g rice"));
+    }
+
+    @Test
+    void chatShowsBestThreeRecipesButTracesAllSearchHits() throws Exception {
+        when(repository.findAll()).thenReturn(List.of(
+                recipe(1, "vegan", 400.0, 30), recipe(2, "vegan", 400.0, 30), recipe(3, "vegan", 400.0, 30),
+                recipe(4, "vegan", 400.0, 30), recipe(5, "vegan", 400.0, 30), recipe(6, "vegan", 400.0, 30)));
+        mvc.perform(post("/api/chat").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"message\":\"rice\",\"pantry\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.recipes.length()").value(3));
+        verify(traces).write(argThat(trace -> trace.hits().size() == 5));
     }
 
     @Test

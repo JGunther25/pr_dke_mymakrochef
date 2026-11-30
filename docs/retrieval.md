@@ -6,7 +6,7 @@ Petra (`petrahudkova`) ist für folgende GitHub-Issues zuständig:
 | --- | --- | --- |
 | #10 / US-09 | Harte Filter | Nährwertgrenzen, Ernährungsform und Zeitlimit implementiert; Allergene offen |
 | #11 / US-10 | Hybride Suche | Offen; benötigt Embeddings und Indizes aus #6 |
-| #12 / US-11 | Reranking | Offen |
+| #12 / US-11 | Reranking | Gesamtscore aus Anfrage, Vorrat und Budget umgesetzt; Budget wird vom Chat noch nicht übergeben |
 | #13 / US-12 | Keine passenden Treffer | Mindestabdeckung, feste Antworten und Tests für leere bzw. ausgeschlossene Treffer umgesetzt |
 
 ## Keine passenden Treffer (#13 / US-12)
@@ -27,7 +27,10 @@ und bei der Einführung der hybriden Suche neu abgestimmt werden.
 
 Die Prüfung verwendet ganze Wörter bzw. zusammenhängende Wortgruppen in den
 Zutatennamen. `ham` passt deshalb nicht auf `graham flour`. Groß-/Kleinschreibung wird
-ignoriert; Übersetzungen, Synonyme und Singular-/Pluralformen werden nicht aufgelöst.
+ignoriert. Einfache englische Plurale werden gleich behandelt (`egg` = `eggs`,
+`tomato` = `tomatoes`, `berry` = `berries`): Zutat und Suchbegriff werden dazu in Wörter
+zerlegt und auf eine gemeinsame Grundform gebracht. Unregelmäßige Plurale (`leaves`),
+Übersetzungen und Synonyme werden nicht aufgelöst.
 Die Nachricht wird wie bisher in Wörter zerlegt und um Füllwörter bereinigt.
 
 Enthält die Nachricht Suchbegriffe, bestimmen diese die Relevanz. Vorratszutaten können
@@ -50,6 +53,55 @@ Verbindliche Einschränkungen werden weiterhin über die strukturierten Filter �
 Die Ableitung von Einschränkungen aus Freitext und der noch fehlende Allergenfilter
 werden durch #13 nicht ergänzt. AC-12.5 ist für die bereits unterstützten Filter getestet;
 die Prüfung mit echten Allergendaten folgt nach deren Integration in #10.
+
+## Paket `retrieval`
+
+Die Suche liegt im Paket `jku.pr_dke.mymakrochef.retrieval` (Branch `feature/retrieval-service`).
+Der `ChatService` ruft sie nur noch auf; das Verhalten ist unverändert. Andere Komponenten,
+z. B. das Tool `rezept_suche` im Harness, können dieselbe Suche verwenden.
+
+- `RetrievalService.search(RetrievalRequest)`: Suchbegriffe bestimmen, Mindestabdeckung prüfen,
+  harte Filter anwenden, mit dem `RecipeReranker` bewerten, höchstens 5 Treffer.
+- `RetrievalRequest`: `query` (Nachricht), `pantry` (Namen der ausgewählten Vorratszutaten),
+  `filters` (`RecipeFilters`, optional), `budget` (`MacroBudget`, optional).
+- `RetrievalResult`: `hits`, `outcome`, `searchTerms`.
+- `RetrievalHit`: `recipe` (mit `recipeId()`), `score` (0 bis 1), `matchedTerms`, `reason`.
+- `RetrievalOutcome`: `FOUND`, `NO_SEARCH_TERMS`, `NOT_RELEVANT`, `FILTERS_EXCLUDED_ALL`.
+
+Die Suche liefert nur den Grund eines leeren Ergebnisses. Die englischen Antworttexte
+wählt weiterhin der `ChatService`. Der Chat zeigt die besten 3 Treffer als Karten und schickt
+nur diese an Gemini; der Trace enthält alle Treffer der Suche mit `matchedTerms` als Score.
+
+## Reranking (#12 / US-11)
+
+Rezepte, die Mindestabdeckung und harte Filter bestanden haben, bewertet der `RecipeReranker`.
+Weil erst nach den Filtern bewertet wird, kann der Score keinen Filter aufheben (AC-11.4).
+
+**Score = (0,5 × Anfrage + 0,3 × Vorrat + 0,2 × Budget) / Summe der verwendeten Gewichte**
+
+| Teilnote | Berechnung (0 bis 1) |
+| --- | --- |
+| Anfrage | passende Suchbegriffe / alle Suchbegriffe |
+| Vorrat | Rezeptzutaten im Vorrat / alle Rezeptzutaten; Zutaten nur aus Salz, Pfeffer, Wasser und beschreibenden Wörtern (`fresh ground black pepper`, `boiling water`) zählen nicht |
+| Budget | Durchschnitt über die Werte mit Budget: 1, wenn das Rezept passt, sonst `1 − Überschreitung / Budget`, mindestens 0; fehlender Rezeptwert = 0 |
+
+Ist kein Vorrat bzw. kein Budget angegeben oder hat ein Rezept nur Salz, Pfeffer und Wasser,
+fällt die Teilnote weg und wird nicht als 0 gezählt. Bei gleichem Score bleibt die Reihenfolge
+der Kandidaten erhalten. Beispiel: Anfrage 2/2, Vorrat 2 von 3, Budget passt
+→ (0,5 × 1 + 0,3 × 2/3 + 0,2 × 1) / 1,0 = 0,9.
+
+Jeder Treffer enthält eine Begründung, z. B.
+`matches 2 of 2 search terms: rice, chicken; you have 2 of 3 ingredients; fits your remaining budget`.
+
+Offene Punkte:
+
+- Die Gewichte sind ein Startwert und werden mit dem Golden Dataset (US-17) überprüft.
+- Der Vorrat kann eine vollständig passende Anfrage überholen, wenn ein anderes relevantes
+  Rezept fast ganz aus dem Vorrat kochbar ist.
+- Eiweiß wird wie die anderen Werte behandelt; eine Überschreitung senkt die Note, obwohl
+  mehr Eiweiß oft unproblematisch ist.
+- Der Chat übergibt noch kein Budget, weil Profil und Tagesbudget nicht an `/api/chat`
+  geschickt werden. Bis dahin zählen nur Anfrage und Vorrat.
 
 ## Strukturierte Filter für `/api/chat`
 
@@ -76,8 +128,22 @@ bestätigt werden; der Filter rechnet sie nicht um.
 
 `diet` erlaubt `VEGETARIAN` oder `VEGAN`. Die Prüfung verwendet vorhandene
 Food.com-Tags: `vegan` erfüllt beide Anforderungen, `vegetarian` nur die vegetarische.
-Fehlt ein passendes Tag, wird das Rezept ausgeschlossen. Das ist eine Prüfung der
-Datensatzkennzeichnung, keine zusätzliche Verifikation der Zutaten.
+Fehlt ein passendes Tag, wird das Rezept ausgeschlossen.
+
+Die Tags sind nicht immer richtig: In der Datenbank enthalten z. B. als `vegetarian`
+getaggte Rezepte Hühnerbrühe und als `vegan` getaggte Rezepte Butter, Milch, Ei oder Honig.
+Deshalb werden zusätzlich die Zutaten geprüft:
+
+- Fleisch und Fisch (z. B. `chicken`, `beef`, `bacon`, `fish`, `anchovy`) schließen
+  vegetarische und vegane Rezepte aus, außer der Zutatenname kennzeichnet Ersatz
+  (`vegetarian bacon`, `soy chorizo`).
+- Tierische Produkte (z. B. `egg`, `milk`, `butter`, `cheese`, `cream`, `honey`) schließen
+  vegane Rezepte aus, außer der Name kennzeichnet ein Pflanzenprodukt (`coconut milk`,
+  `peanut butter`, `cream of tartar`).
+
+Die Wortlisten stehen in `RecipeHardFilter`. Die Prüfung ergänzt das Tag, ersetzt es aber
+nicht: Ohne Tag bleibt ein Rezept ausgeschlossen. Versteckte tierische Bestandteile, etwa
+Sardellen in `worcestershire sauce` oder Milch in Schokolade, erkennt sie nicht.
 
 Fehlen Werte für einen aktiven Nährwert- oder Zeitfilter, wird das Rezept ausgeschlossen.
 Negative oder nicht endliche Grenzwerte, vertauschte Unter-/Obergrenzen und negative
@@ -121,7 +187,7 @@ die Datenbanksuche folgt mit #11; die verbindlichen Filter müssen dort erhalten
 Im Backend-Verzeichnis:
 
 ```sh
-mvn -Dtest=RecipeHardFilterTest,RecipeRelevanceTest,ChatFilteringApiTest test
+mvn -Dtest=RecipeHardFilterTest,RecipeRelevanceTest,RecipeRerankerTest,RetrievalServiceTest,ChatFilteringApiTest test
 ```
 
 Die Tests benötigen weder Datenbank noch Gemini. Sie prüfen Grenzen, unbekannte Werte,
@@ -136,5 +202,18 @@ mehrfach vorkommende Zutaten, leere Suchanfragen, den Vorrats-Fallback und den
 Vorrang konkreter Suchanfragen. Bei abgelehnten Treffern prüfen sie auch, dass
 kein Modell aufgerufen wird und der Trace zur Antwort passt.
 
-Letzter lokaler Lauf: **40 Tests bestanden**, keine Fehler oder übersprungenen Tests
-(14 Filter-/Service-Tests, 9 Relevanz-Testfälle und 17 API-Testfälle).
+`RetrievalServiceTest` prüft die Suche direkt, ohne Controller und Gemini: alle vier
+Outcomes, Reihenfolge, Limit, Score und Begründung sowie den Vorrats-Fallback.
+
+Die Tests für Zutatenprüfung und Plurale decken falsch getaggte Rezepte, pflanzliche
+Zutaten mit ähnlichem Namen (`eggplant`, `butternut squash`, `coconut milk`) und
+einfache Pluralformen ab.
+
+`RecipeRerankerTest` prüft die Formel mit von Hand nachgerechneten Werten, weggelassene
+Teilnoten, Budgetüberschreitung, das Ignorieren von Salz, Pfeffer und Wasser sowie die
+Reihenfolge. `RetrievalServiceTest` prüft zusätzlich, dass Vorrat und Budget die Reihenfolge
+beeinflussen, aber kein Rezept mit hohem Score einen harten Filter umgehen kann.
+
+Letzter lokaler Lauf: **101 Tests bestanden**, keine Fehler oder übersprungenen Tests
+(35 Filter-/Service-Tests, 21 Relevanz-Testfälle, 18 Reranking-Tests, 9 Retrieval-Tests
+und 18 API-Testfälle).
