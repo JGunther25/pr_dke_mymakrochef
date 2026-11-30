@@ -1,0 +1,368 @@
+package jku.pr_dke.mymakrochef.chat;
+
+import jku.pr_dke.mymakrochef.ai.LlmClient;
+import jku.pr_dke.mymakrochef.ai.LlmResult;
+import jku.pr_dke.mymakrochef.ai.LlmMessage;
+import jku.pr_dke.mymakrochef.ai.Role;
+import jku.pr_dke.mymakrochef.ai.ToolCall;
+import jku.pr_dke.mymakrochef.ai.ToolDefinition;
+import jku.pr_dke.mymakrochef.chat.trace.ChatTrace;
+import jku.pr_dke.mymakrochef.chat.trace.TraceWriter;
+import jku.pr_dke.mymakrochef.config.HarnessProperties;
+import jku.pr_dke.mymakrochef.dto.*;
+import jku.pr_dke.mymakrochef.recipe.Recipe;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/** Prüft den Harness und das Tool search_recipes ohne Datenbank und ohne echtes LLM (AC-13.1, AC-13.2). */
+class ChatHarnessTest {
+
+    private static final ToolCall SEARCH_EGGS =
+            new ToolCall("call_1", "search_recipes", "{\"ingredients\":[\" Eggs \"]}");
+
+    private final RecipeSearchService recipeSearch = mock(RecipeSearchService.class);
+    private final LlmClient llmClient = mock(LlmClient.class);
+    private final TraceWriter traceWriter = mock(TraceWriter.class);
+
+    private final Recipe recipe = new Recipe();
+    private final RecipeCard card = new RecipeCard(1L, "Egg Salad", 300.0, 20.0, 5.0, 10.0,
+            List.of("2 eggs"), List.of("Boil eggs"), List.of(), null);
+
+    /** Was das Modell bei jedem Aufruf zu sehen bekam (Kopie, weil der Harness den Kontext weiter füllt). */
+    private final List<List<LlmMessage>> sentContexts = new ArrayList<>();
+    private final List<List<ToolDefinition>> sentTools = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() {
+        when(recipeSearch.toToolResult(any())).thenReturn(
+                new RecipeToolResult(1L, "Egg Salad", 10, 300.0, 20.0, 5.0, 10.0, List.of("2 eggs")));
+        when(recipeSearch.toCard(any(), anySet())).thenReturn(card);
+    }
+
+    private ChatHarness harness(int maxIterations) {
+        return harness(maxIterations, 100_000, Duration.ofSeconds(30));
+    }
+
+    private ChatHarness harness(int maxIterations, int maxTokens, Duration maxDuration) {
+        return new ChatHarness(recipeSearch, llmClient, traceWriter,
+                new HarnessProperties(maxIterations, 50, maxTokens, maxDuration));
+    }
+
+    private static ChatRequest request(String message) {
+        return new ChatRequest(message, List.of(new PantryItem("Eggs", 2.0, "pcs", true),
+                new PantryItem("Milk", 1.0, "l", false)));
+    }
+
+    /** Das Modell antwortet nacheinander mit den übergebenen Ergebnissen. */
+    private void modelAnswers(LlmResult... results) {
+        Deque<LlmResult> queue = new ArrayDeque<>(List.of(results));
+        when(llmClient.chat(anyList(), anyList())).thenAnswer(invocation -> {
+            sentContexts.add(List.copyOf(invocation.<List<LlmMessage>>getArgument(0)));
+            sentTools.add(invocation.getArgument(1));
+            return queue.size() > 1 ? queue.poll() : queue.peek();
+        });
+    }
+
+    private static LlmResult toolCall(ToolCall call) {
+        return new LlmResult(null, "gemini/test", 50, 10, List.of(call));
+    }
+
+    private static LlmResult answer(String text) {
+        return new LlmResult(text, "gemini/test", 80, 20);
+    }
+
+    private ChatTrace writtenTrace() {
+        ArgumentCaptor<ChatTrace> trace = ArgumentCaptor.forClass(ChatTrace.class);
+        verify(traceWriter).write(trace.capture());
+        return trace.getValue();
+    }
+
+    @Test
+    void modelCallsSearchToolAndAnswersWithItsResult() {
+        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 2)));
+        modelAnswers(toolCall(SEARCH_EGGS), answer("Try the egg salad!"));
+
+        ChatResponse response = harness(6).handle(request("  something with eggs  "));
+
+        assertThat(response.reply()).isEqualTo("Try the egg salad!");
+        assertThat(response.recipes()).containsExactly(card);
+        // Argumente des Modells werden bereinigt an die Suche gegeben
+        verify(recipeSearch).search(Set.of("eggs"));
+
+        // Runde 1: nur System- und Benutzer-Nachricht, das Tool wird angeboten
+        assertThat(sentContexts.get(0)).extracting(LlmMessage::role).containsExactly(Role.SYSTEM, Role.USER);
+        assertThat(sentContexts.get(0).get(1).content())
+                .contains("Message: something with eggs")
+                .contains("Ingredients at home: eggs")
+                .doesNotContain("milk");
+        assertThat(sentTools.get(0)).containsExactly(ChatHarnessConstants.SEARCH_TOOL);
+
+        // Runde 2: Tool-Aufruf und Tool-Ergebnis stehen im Kontext
+        List<LlmMessage> second = sentContexts.get(1);
+        assertThat(second).extracting(LlmMessage::role)
+                .containsExactly(Role.SYSTEM, Role.USER, Role.ASSISTANT, Role.TOOL);
+        assertThat(second.get(2).toolCalls()).containsExactly(SEARCH_EGGS);
+        assertThat(second.get(3).toolCallId()).isEqualTo("call_1");
+        assertThat(second.get(3).content()).contains("\"name\":\"Egg Salad\"");
+
+        ChatTrace trace = writtenTrace();
+        assertThat(trace.iterations()).isEqualTo(2);
+        assertThat(trace.searchWords()).containsExactly("eggs");
+        assertThat(trace.hits()).hasSize(1);
+        assertThat(trace.promptTokens()).isEqualTo(130);
+        assertThat(trace.completionTokens()).isEqualTo(30);
+        assertThat(trace.error()).isNull();
+    }
+
+    // ---- AC-13.3: Tool-Ergebnisse landen im Kontext ----
+
+    @Test
+    void toolResultContainsIdNutritionAndIngredientsAsJson() {
+        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 2)));
+        modelAnswers(toolCall(SEARCH_EGGS), answer("Try the egg salad!"));
+
+        harness(6).handle(request("eggs"));
+
+        String toolResult = sentContexts.get(1).get(3).content();
+        assertThat(toolResult).isEqualTo("[{\"id\":1,\"name\":\"Egg Salad\",\"minutes\":10,\"calories\":300.0,"
+                + "\"protein\":20.0,\"carbs\":5.0,\"fat\":10.0,\"ingredients\":[\"2 eggs\"]}]");
+    }
+
+    @Test
+    void twoToolCallsInOneRoundGiveTwoResultsInTheSameOrder() {
+        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 1)));
+        ToolCall searchSpinach = new ToolCall("call_2", "search_recipes", "{\"ingredients\":[\"spinach\"]}");
+        LlmResult bothCalls = new LlmResult(null, "gemini/test", 50, 10, List.of(SEARCH_EGGS, searchSpinach));
+        modelAnswers(bothCalls, answer("Done."));
+
+        harness(6).handle(request("eggs and spinach"));
+
+        // Ein Assistant-Eintrag mit beiden Aufrufen, danach ein Ergebnis pro Aufruf
+        List<LlmMessage> second = sentContexts.get(1);
+        assertThat(second).extracting(LlmMessage::role)
+                .containsExactly(Role.SYSTEM, Role.USER, Role.ASSISTANT, Role.TOOL, Role.TOOL);
+        assertThat(second.get(3).toolCallId()).isEqualTo("call_1");
+        assertThat(second.get(4).toolCallId()).isEqualTo("call_2");
+    }
+
+    @Test
+    void toolResultsStayInTheContextForLaterRounds() {
+        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 1)));
+        ToolCall secondSearch = new ToolCall("call_2", "search_recipes", "{\"ingredients\":[\"spinach\"]}");
+        modelAnswers(toolCall(SEARCH_EGGS), toolCall(secondSearch), answer("Done."));
+
+        harness(6).handle(request("eggs"));
+
+        // Runde 3 sieht beide Suchen: die aus Runde 1 wurde nicht entfernt
+        List<LlmMessage> third = sentContexts.get(2);
+        assertThat(third).extracting(LlmMessage::role).containsExactly(
+                Role.SYSTEM, Role.USER, Role.ASSISTANT, Role.TOOL, Role.ASSISTANT, Role.TOOL);
+        assertThat(third.get(3).toolCallId()).isEqualTo("call_1");
+        assertThat(third.get(5).toolCallId()).isEqualTo("call_2");
+    }
+
+    @Test
+    void traceContainsTheWholeContext() {
+        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 2)));
+        modelAnswers(toolCall(SEARCH_EGGS), answer("Try the egg salad!"));
+
+        harness(6).handle(request("eggs"));
+
+        // System, Benutzer, Tool-Aufruf, Tool-Ergebnis und die fertige Antwort
+        List<LlmMessage> context = writtenTrace().context();
+        assertThat(context).extracting(LlmMessage::role)
+                .containsExactly(Role.SYSTEM, Role.USER, Role.ASSISTANT, Role.TOOL, Role.ASSISTANT);
+        assertThat(context.get(3).content()).contains("\"calories\":300.0");
+        assertThat(context.get(4).content()).isEqualTo("Try the egg salad!");
+    }
+
+    @Test
+    void modelMayAnswerWithoutTool() {
+        modelAnswers(answer("Hi! Which ingredients do you have?"));
+
+        ChatResponse response = harness(6).handle(request("hello"));
+
+        assertThat(response.reply()).isEqualTo("Hi! Which ingredients do you have?");
+        assertThat(response.recipes()).isEmpty();
+        verify(recipeSearch, never()).search(anySet());
+        assertThat(writtenTrace().iterations()).isEqualTo(1);
+    }
+
+    @Test
+    void emptySearchResultIsReportedToTheModel() {
+        when(recipeSearch.search(anySet())).thenReturn(List.of());
+        modelAnswers(toolCall(SEARCH_EGGS), answer("Sorry, nothing found."));
+
+        ChatResponse response = harness(6).handle(request("something with eggs"));
+
+        assertThat(response.reply()).isEqualTo("Sorry, nothing found.");
+        assertThat(response.recipes()).isEmpty();
+        assertThat(sentContexts.get(1).get(3).content()).startsWith("No recipes found");
+    }
+
+    @Test
+    void unknownToolIsReportedToTheModel() {
+        modelAnswers(toolCall(new ToolCall("call_9", "order_pizza", "{}")), answer("I can only search recipes."));
+
+        ChatResponse response = harness(6).handle(request("order a pizza"));
+
+        assertThat(response.reply()).isEqualTo("I can only search recipes.");
+        assertThat(sentContexts.get(1).get(3).content()).isEqualTo("Error: unknown tool order_pizza");
+        verify(recipeSearch, never()).search(anySet());
+    }
+
+    @Test
+    void invalidJsonArgumentsAreReportedToTheModel() {
+        modelAnswers(toolCall(new ToolCall("call_1", "search_recipes", "{\"ingredients\": [eggs")),
+                answer("Let me try again."));
+
+        ChatResponse response = harness(6).handle(request("eggs"));
+
+        assertThat(response.reply()).isEqualTo("Let me try again.");
+        assertThat(sentContexts.get(1).get(3).content()).isEqualTo("Error: arguments are not valid JSON");
+        verify(recipeSearch, never()).search(anySet());
+    }
+
+    @Test
+    void emptyIngredientsAreReportedToTheModel() {
+        modelAnswers(toolCall(new ToolCall("call_1", "search_recipes", "{\"ingredients\": []}")),
+                answer("Which ingredients?"));
+
+        ChatResponse response = harness(6).handle(request("eggs"));
+
+        assertThat(response.reply()).isEqualTo("Which ingredients?");
+        assertThat(sentContexts.get(1).get(3).content()).isEqualTo("Error: ingredients must not be empty");
+        verify(recipeSearch, never()).search(anySet());
+    }
+
+    @Test
+    void failingSearchIsReportedToTheModel() {
+        when(recipeSearch.search(anySet())).thenThrow(new IllegalStateException("SQL error in select ..."));
+        modelAnswers(toolCall(SEARCH_EGGS), answer("The search is not working right now."));
+
+        ChatResponse response = harness(6).handle(request("eggs"));
+
+        assertThat(response.reply()).isEqualTo("The search is not working right now.");
+        assertThat(sentContexts.get(1).get(3).content()).isEqualTo("Error: tool search_recipes failed");
+        assertThat(writtenTrace().error()).isNull();
+    }
+
+    @Test
+    void failingCallDoesNotStopTheOtherCallInTheSameRound() {
+        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 1)));
+        ToolCall broken = new ToolCall("call_0", "search_recipes", "not json");
+        LlmResult bothCalls = new LlmResult(null, "gemini/test", 50, 10, List.of(broken, SEARCH_EGGS));
+        modelAnswers(bothCalls, answer("Try the egg salad!"));
+
+        ChatResponse response = harness(6).handle(request("eggs"));
+
+        List<LlmMessage> second = sentContexts.get(1);
+        assertThat(second.get(3).toolCallId()).isEqualTo("call_0");
+        assertThat(second.get(3).content()).isEqualTo("Error: arguments are not valid JSON");
+        assertThat(second.get(4).toolCallId()).isEqualTo("call_1");
+        assertThat(second.get(4).content()).contains("\"name\":\"Egg Salad\"");
+        assertThat(response.recipes()).containsExactly(card);
+    }
+
+    @Test
+    void iterationLimitStopsAModelThatKeepsCallingTools() {
+        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 1)));
+        modelAnswers(toolCall(SEARCH_EGGS)); // ruft immer wieder das Tool auf
+
+        ChatResponse response = harness(2).handle(request("eggs"));
+
+        assertThat(response.reply()).isEqualTo(ChatHarnessConstants.LIMIT_REPLY);
+        assertThat(response.recipes()).containsExactly(card);
+        verify(llmClient, times(2)).chat(anyList(), anyList());
+        assertThat(writtenTrace().error()).contains("Iterationen");
+    }
+
+    @Test
+    void modelFailureGivesFallbackReply() {
+        when(llmClient.chat(anyList(), anyList())).thenThrow(new IllegalStateException("Kein LLM-Anbieter verfügbar"));
+
+        ChatResponse response = harness(6).handle(request("eggs"));
+
+        assertThat(response.reply()).isEqualTo(ChatHarnessConstants.AI_UNAVAILABLE_REPLY_NO_RECIPES);
+        assertThat(writtenTrace().error()).contains("Kein LLM-Anbieter verfügbar");
+    }
+
+    @Test
+    void tokenLimitStopsTheLoop() {
+        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 1)));
+        modelAnswers(new LlmResult(null, "gemini/test", 14_000, 1_000, List.of(SEARCH_EGGS)));
+
+        ChatResponse response = harness(6, 20_000, Duration.ofSeconds(30)).handle(request("eggs"));
+
+        assertThat(response.reply()).isEqualTo(ChatHarnessConstants.LIMIT_REPLY);
+        verify(llmClient, times(2)).chat(anyList(), anyList());
+        assertThat(writtenTrace().error()).contains("Token-Limit");
+    }
+
+    @Test
+    void timeLimitStopsTheLoop() {
+        modelAnswers(answer("too late"));
+
+        ChatResponse response = harness(6, 100_000, Duration.ZERO).handle(request("eggs"));
+
+        assertThat(response.reply()).isEqualTo(ChatHarnessConstants.LIMIT_REPLY_NO_RECIPES);
+        verify(llmClient, never()).chat(anyList(), anyList());
+        assertThat(writtenTrace().error()).contains("Zeitlimit");
+    }
+
+    @Test
+    void limitReplyWithoutRecipesDoesNotPromiseRecipes() {
+        when(recipeSearch.search(anySet())).thenReturn(List.of());
+        modelAnswers(toolCall(SEARCH_EGGS));
+
+        ChatResponse response = harness(2).handle(request("eggs"));
+
+        assertThat(response.reply()).isEqualTo(ChatHarnessConstants.LIMIT_REPLY_NO_RECIPES);
+        assertThat(response.recipes()).isEmpty();
+    }
+
+    @Test
+    void blankMessageIsRejected() {
+        assertThatThrownBy(() -> harness(6).handle(request("   ")))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(e -> assertThat(((ResponseStatusException) e).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+        verifyNoInteractions(llmClient, traceWriter);
+    }
+
+    @Test
+    void missingRequestIsRejected() {
+        assertThatThrownBy(() -> harness(6).handle(null)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> harness(6).handle(new ChatRequest(null, null)))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void tooLongMessageIsRejected() {
+        assertThatThrownBy(() -> harness(6).handle(request("x".repeat(51))))
+                .isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(llmClient);
+    }
+}

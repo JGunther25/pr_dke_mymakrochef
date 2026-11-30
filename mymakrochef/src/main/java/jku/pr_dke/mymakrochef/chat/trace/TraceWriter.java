@@ -1,4 +1,4 @@
-package jku.pr_dke.mymakrochef.chat;
+package jku.pr_dke.mymakrochef.chat.trace;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;

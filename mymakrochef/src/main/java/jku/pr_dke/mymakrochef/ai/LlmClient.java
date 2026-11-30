@@ -14,6 +14,7 @@ import org.springframework.web.client.RestClient;
 import java.net.http.HttpClient;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,10 +36,21 @@ public class LlmClient {
         this.properties = properties;
     }
 
-    /** Antwort des Modells mit dem tatsächlich verwendeten Anbieter/Modell, für Antwort und Trace. */
-    public record LlmResult(String reply, String model, Integer promptTokens, Integer completionTokens) {}
-
+    /** Kurzform für einen einzelnen Aufruf mit System- und Benutzer-Prompt. */
     public LlmResult ask(String systemPrompt, String userPrompt) {
+        return chat(List.of(LlmMessage.system(systemPrompt), LlmMessage.user(userPrompt)));
+    }
+
+    /** Schickt den ganzen bisherigen Kontext (alle Nachrichten in Reihenfolge) an das erste verfügbare Modell. */
+    public LlmResult chat(List<LlmMessage> messages) {
+        return chat(messages, List.of());
+    }
+
+    /** Wie chat(messages), das Modell darf aber die übergebenen Tools aufrufen. */
+    public LlmResult chat(List<LlmMessage> messages, List<ToolDefinition> tools) {
+        if (messages == null || messages.isEmpty()) {
+            throw new IllegalArgumentException("messages darf nicht leer sein");
+        }
         if (properties.providers() == null || properties.providers().isEmpty()) {
             throw new IllegalStateException("llm.providers ist leer, ist llm.properties importiert?");
         }
@@ -51,7 +63,7 @@ public class LlmClient {
                     continue;
                 }
                 try {
-                    LlmResult result = call(provider, model, systemPrompt, userPrompt);
+                    LlmResult result = call(provider, model, messages, tools);
                     cooldownUntil.remove(key);
                     System.out.println("[LLM] Antwort von " + key);
                     return result;
@@ -85,31 +97,81 @@ public class LlmClient {
         return models;
     }
 
-    private LlmResult call(Provider provider, String model, String systemPrompt, String userPrompt) {
+    private LlmResult call(Provider provider, String model, List<LlmMessage> messages, List<ToolDefinition> tools) {
         RestClient client = clients.computeIfAbsent(provider.name(), name -> buildClient(provider));
+        // HashMap statt Map.of, weil Map.of keine fehlenden Felder erlaubt
+        Map<String, Object> body = new HashMap<>();
+        body.put("model", model);
+        body.put("messages", messages.stream().map(LlmClient::toApi).toList());
+        if (tools != null && !tools.isEmpty()) {
+            body.put("tools", tools.stream().map(LlmClient::toApi).toList());
+        }
         ChatCompletion completion = client.post()
                 .uri(provider.baseUrl() + "/chat/completions")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + provider.apiKey())
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of(
-                        "model", model,
-                        "messages", List.of(
-                                Map.of("role", "system", "content", systemPrompt),
-                                Map.of("role", "user", "content", userPrompt))))
+                .body(body)
                 .retrieve()
                 .body(ChatCompletion.class);
 
         if (completion == null || completion.choices() == null || completion.choices().isEmpty()
-                || completion.choices().get(0).message() == null
-                || completion.choices().get(0).message().content() == null
-                || completion.choices().get(0).message().content().isBlank()) {
+                || completion.choices().get(0).message() == null) {
+            throw new IllegalStateException("leere Antwort von " + provider.name() + "/" + model);
+        }
+        Message message = completion.choices().get(0).message();
+        List<ToolCall> toolCalls = message.toolCalls() == null ? List.of() : message.toolCalls().stream()
+                .map(call -> new ToolCall(call.id(), call.function().name(), call.function().arguments(),
+                        call.extraContent()))
+                .toList();
+        // strip(): manche Modelle beginnen die Antwort mit Leerzeilen
+        String content = message.content() == null ? null : message.content().strip();
+        // Leer ist nur ein Fehler, wenn das Modell auch kein Tool aufrufen will
+        if (toolCalls.isEmpty() && (content == null || content.isBlank())) {
             throw new IllegalStateException("leere Antwort von " + provider.name() + "/" + model);
         }
         Usage usage = completion.usage();
-        // strip(): manche Modelle beginnen die Antwort mit Leerzeilen
-        return new LlmResult(completion.choices().get(0).message().content().strip(), provider.name() + "/" + model,
+        return new LlmResult(content, provider.name() + "/" + model,
                 usage == null ? null : usage.promptTokens(),
-                usage == null ? null : usage.completionTokens());
+                usage == null ? null : usage.completionTokens(), toolCalls);
+    }
+
+    /** Eine Nachricht im JSON-Format der API. */
+    static Map<String, Object> toApi(LlmMessage message) {
+        Map<String, Object> json = new HashMap<>();
+        json.put("role", message.role().apiName());
+        if (message.content() != null) {
+            json.put("content", message.content());
+        }
+        if (message.toolCallId() != null) {
+            json.put("tool_call_id", message.toolCallId());
+        }
+        if (message.toolCalls() != null && !message.toolCalls().isEmpty()) {
+            json.put("tool_calls", message.toolCalls().stream().map(LlmClient::toApi).toList());
+        }
+        return json;
+    }
+
+    /**
+     * Ein Tool-Aufruf im JSON-Format der API. extra_content (bei Gemini die thought_signature)
+     * wird unverändert zurückgeschickt, sonst lehnt Gemini die nächste Runde mit 400 ab.
+     */
+    private static Map<String, Object> toApi(ToolCall call) {
+        Map<String, Object> json = new HashMap<>();
+        json.put("id", call.id());
+        json.put("type", "function");
+        json.put("function", Map.of("name", call.name(), "arguments", call.arguments()));
+        if (call.extraContent() != null && !call.extraContent().isEmpty()) {
+            json.put("extra_content", call.extraContent());
+        }
+        return json;
+    }
+
+    /** Eine Tool-Beschreibung im JSON-Format der API. */
+    private static Map<String, Object> toApi(ToolDefinition tool) {
+        return Map.of("type", "function", "function", Map.of(
+                "name", tool.name(),
+                "description", tool.description(),
+                "parameters", tool.parameters()));
     }
 
     /** Ein eigener Client pro Anbieter, damit jeder sein eigenes Timeout bekommt. */
@@ -131,7 +193,14 @@ public class LlmClient {
     private record Choice(Message message) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    private record Message(String content) {}
+    private record Message(String content, @JsonProperty("tool_calls") List<RawToolCall> toolCalls) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record RawToolCall(String id, RawFunction function,
+                               @JsonProperty("extra_content") Map<String, Object> extraContent) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record RawFunction(String name, String arguments) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record Usage(@JsonProperty("prompt_tokens") Integer promptTokens,
