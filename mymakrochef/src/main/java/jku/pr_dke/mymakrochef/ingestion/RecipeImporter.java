@@ -12,17 +12,25 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Lädt die aufbereiteten Rezepte aus der JSON-Datei von RecipePreparer in Supabase (Schema rezeptplaner).
+ * <ul>
+ *   <li>new: nur Rezepte, die es noch nicht gibt. Vorhandene Rezepte bleiben unverändert,
+ *       mit allem, was an ihnen hängt (Suchtext, Embedding). Der normale Fall, z. B. zum Aufstocken.</li>
+ *   <li>overwrite: ein Rezept, das es schon gibt, wird zuerst gelöscht und dann neu geschrieben,
+ *       z. B. nach geänderten Regeln in RecipePreparer. Suchtext und Embedding müssen danach neu entstehen.</li>
+ * </ul>
+ * Beide Modi dürfen beliebig oft laufen. Alles passiert in einer Transaktion: Geht etwas schief,
+ * wird nichts gespeichert. Am Ende wird für alle Rezepte ohne Suchtext der Suchtext geschrieben.
  * <p>
- * Ein Rezept, das es schon gibt, wird zuerst gelöscht und dann neu geschrieben. Der Import kann
- * also beliebig oft laufen. Alles passiert in einer Transaktion: Geht etwas schief, wird nichts gespeichert.
- * <p>
- * Programmargument: {@code <recipes.json>}, Umgebungsvariablen: DB_URL, DB_USER, DB_PASSWORD
+ * Programmargumente: {@code new|overwrite <recipes.json>}, Umgebungsvariablen: DB_URL, DB_USER, DB_PASSWORD
  */
 public class RecipeImporter {
 
@@ -35,23 +43,72 @@ public class RecipeImporter {
     private static final Map<String, Integer> ingredientIds = new HashMap<>();
     private static final Map<String, Integer> tagIds = new HashMap<>();
 
+    // Fasst Name, Beschreibung, Zutaten und Tags pro Rezept zu einem Suchtext zusammen
+    // (für Volltextsuche und Embeddings). Nur leere Suchtexte, also neu importierte Rezepte.
+    // search_tsv und der Index aktualisieren sich danach von selbst.
+    private static final String FILL_SEARCH_TEXT = """
+            update rezeptplaner.recipe r
+            set search_text = concat_ws(E'\\n',
+              r.name || '.',
+              nullif(trim(r.description), ''),
+              'Ingredients: ' || (
+                select string_agg(i.name, ', ' order by ri.position)
+                from rezeptplaner.recipe_ingredient ri
+                join rezeptplaner.ingredient i on i.ingredient_id = ri.ingredient_id
+                where ri.recipe_id = r.recipe_id) || '.',
+              'Tags: ' || (
+                select string_agg(replace(t.name, '-', ' '), ', ' order by t.name)
+                from rezeptplaner.recipe_tag rt
+                join rezeptplaner.tag t on t.tag_id = rt.tag_id
+                where rt.recipe_id = r.recipe_id
+                  and t.name not in ('preparation', 'time-to-make', 'course', 'main-ingredient',
+                                     'dietary', 'occasion', 'cuisine', 'low-in-something',
+                                     'equipment', 'taste-mood', 'number-of-servings', 'presentation',
+                                     'free-of-something', 'high-in-something', 'technique')) || '.'
+            )
+            where r.search_text is null
+            """;
+
     public static void main(String[] args) throws SQLException {
-        if (args.length != 1) {
-            System.err.println("Aufruf: RecipeImporter <recipes.json>");
+        if (args.length != 2) {
+            System.err.println("Aufruf: RecipeImporter new|overwrite <recipes.json>");
             System.exit(1);
         }
-        List<Recipe> recipes = JSON.readValue(new File(args[0]), new TypeReference<List<Recipe>>() {});
+        boolean overwrite = switch (args[0]) {
+            case "new" -> false;
+            case "overwrite" -> true;
+            default -> {
+                System.err.println("Unbekannter Modus '" + args[0] + "'. Erlaubt sind: new oder overwrite");
+                System.exit(1);
+                yield false;
+            }
+        };
+        List<Recipe> recipes = JSON.readValue(new File(args[1]), new TypeReference<List<Recipe>>() {});
         System.out.println(recipes.size() + " Rezepte aus der JSON-Datei gelesen");
 
+        int imported = 0;
+        int skipped = 0;
         try (Connection connection = DriverManager.getConnection(
                 requireEnv("DB_URL"), requireEnv("DB_USER"), requireEnv("DB_PASSWORD"))) {
             connection.setAutoCommit(false);
             try {
+                // Bei overwrite wird nichts übersprungen, deshalb eine leere Menge
+                Set<Long> existing = overwrite ? Set.of() : existingRecipeIds(connection);
                 for (int i = 0; i < recipes.size(); i++) {
-                    importRecipe(connection, recipes.get(i));
-                    if ((i + 1) % 100 == 0) {
-                        System.out.println((i + 1) + " von " + recipes.size() + " Rezepten geschrieben");
+                    Recipe recipe = recipes.get(i);
+                    if (existing.contains(recipe.recipeId())) {
+                        skipped++;
+                        continue;
                     }
+                    importRecipe(connection, recipe);
+                    imported++;
+                    if ((i + 1) % 100 == 0) {
+                        System.out.println((i + 1) + " von " + recipes.size() + " Rezepten bearbeitet");
+                    }
+                }
+                try (Statement statement = connection.createStatement()) {
+                    int filled = statement.executeUpdate(FILL_SEARCH_TEXT);
+                    System.out.println(filled + " Suchtexte geschrieben");
                 }
                 connection.commit();
             } catch (SQLException e) {
@@ -59,7 +116,19 @@ public class RecipeImporter {
                 throw e;
             }
         }
-        System.out.println(recipes.size() + " Rezepte in rezeptplaner gespeichert");
+        System.out.println(imported + " Rezepte gespeichert, " + skipped + " schon vorhanden und übersprungen");
+    }
+
+    /** Die recipe_ids, die schon in der Datenbank stehen. */
+    private static Set<Long> existingRecipeIds(Connection connection) throws SQLException {
+        Set<Long> ids = new HashSet<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("select recipe_id from rezeptplaner.recipe")) {
+            while (result.next()) {
+                ids.add(result.getLong(1));
+            }
+        }
+        return ids;
     }
 
     /** Schreibt ein Rezept mit Schritten, Zutaten und Tags in die Datenbank. */
