@@ -233,12 +233,6 @@ public class ChatHarness {
         return null;
     }
 
-    private static Integer sum(Integer total, Integer add) {
-        if (add == null) {
-            return total;
-        }
-        return total == null ? add : total + add;
-    }
 
     private static long millisSince(long startNanos) {
         return (System.nanoTime() - startNanos) / 1_000_000;
