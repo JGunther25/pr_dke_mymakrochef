@@ -68,6 +68,13 @@ public class ChatHarness {
         // Kontext aufbauen; welche Rezepte gesucht werden, entscheidet das Modell über das Tool
         String pantryText = pantryWords.isEmpty() ? "(none selected)" : String.join(", ", pantryWords);
         String userPrompt = "Message: " + message + "\nIngredients at home: " + pantryText;
+
+        if (MEDICAL_WORDS.matcher(message).find()) {
+            traceWriter.write(new ChatTrace(timestamp, message, new ArrayList<>(pantryWords), List.of(), List.of(),
+                    false, 0, SYSTEM_PROMPT, userPrompt, null, MEDICAL_REPLY, MEDICAL_ERROR, 0, 0,
+                    null, null, List.of()));
+            return new ChatResponse(MEDICAL_REPLY, List.of());
+        }
         List<LlmMessage> context = new ArrayList<>();
         context.add(LlmMessage.system(SYSTEM_PROMPT));
         context.add(LlmMessage.user(userPrompt));
@@ -113,8 +120,8 @@ public class ChatHarness {
         Instant deadline = Instant.now().plus(properties.maxDuration());
         int iterations = 0;
         String model = null;
-        Integer promptTokens = null;
-        Integer completionTokens = null;
+        int promptTokens = 0;
+        int completionTokens = 0;
         try {
             while (true) {
                 String limit = limitReached(iterations, promptTokens, completionTokens, deadline);
@@ -125,10 +132,10 @@ public class ChatHarness {
                 iterations++;
                 LlmResult result = llmClient.chat(context, List.of(SEARCH_TOOL));
                 model = result.model();
-                if (promptTokens != null || result.promptTokens() != null) {
+                if (result.promptTokens() != null) {
                     promptTokens += result.promptTokens();
                 }
-                if (completionTokens != null || result.completionTokens() != null) {
+                if (result.completionTokens() != null) {
                     completionTokens += result.completionTokens();
                 }
 
@@ -219,12 +226,11 @@ public class ChatHarness {
         return JSON.writeValueAsString(results);
     }
 
-    private String limitReached(int iterations, Integer promptTokens, Integer completionTokens, Instant deadline) {
+    private String limitReached(int iterations, int promptTokens, int completionTokens, Instant deadline) {
         if (iterations >= properties.maxIterations()) {
             return "Maximale Anzahl an Iterationen (" + properties.maxIterations() + ") erreicht";
         }
-        int tokens = (promptTokens == null ? 0 : promptTokens) + (completionTokens == null ? 0 : completionTokens);
-        if (tokens > properties.maxTokens()) {
+        if (promptTokens + completionTokens > properties.maxTokens()) {
             return "Token-Limit (" + properties.maxTokens() + ") erreicht";
         }
         if (!Instant.now().isBefore(deadline)) {

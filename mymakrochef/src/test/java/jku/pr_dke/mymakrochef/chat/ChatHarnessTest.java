@@ -365,4 +365,41 @@ class ChatHarnessTest {
                 .isInstanceOf(ResponseStatusException.class);
         verifyNoInteractions(llmClient);
     }
+
+    @Test
+    void medicalQuestionIsRejectedWithoutCallingTheModel() {
+        ChatResponse response = harness(6).handle(request("How much insulin do I need?"));
+
+        assertThat(response.reply()).isEqualTo(ChatHarnessConstants.MEDICAL_REPLY);
+        assertThat(response.recipes()).isEmpty();
+        verifyNoInteractions(llmClient);
+        verify(recipeSearch, never()).search(anySet());
+        ChatTrace trace = writtenTrace();
+        assertThat(trace.llmCalled()).isFalse();
+        assertThat(trace.error()).isEqualTo(ChatHarnessConstants.MEDICAL_ERROR);
+    }
+
+    @Test
+    void allergiesAndDietsAreNotMedical() {
+        modelAnswers(answer("Here is a gluten-free idea."));
+
+        ChatResponse response = harness(6).handle(request("something gluten-free and vegan"));
+
+        assertThat(response.reply()).isEqualTo("Here is a gluten-free idea.");
+        verify(llmClient).chat(anyList(), anyList());
+    }
+
+    @Test
+    void wordsThatOnlyContainAMedicalWordAreNotRejected() {
+        modelAnswers(answer("Try the cured ham."));
+
+        ChatResponse response = harness(6).handle(request("something with cured ham"));
+
+        assertThat(response.reply()).isEqualTo("Try the cured ham.");
+    }
+
+    @Test
+    void systemPromptForbidsMedicalAdvice() {
+        assertThat(ChatHarnessConstants.SYSTEM_PROMPT).contains("Never give medical advice");
+    }
 }

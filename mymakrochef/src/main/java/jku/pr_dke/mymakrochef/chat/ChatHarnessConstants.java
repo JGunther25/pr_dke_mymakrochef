@@ -4,6 +4,7 @@ import jku.pr_dke.mymakrochef.ai.ToolDefinition;
 
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 final class ChatHarnessConstants {
 
@@ -22,7 +23,21 @@ final class ChatHarnessConstants {
             - Recommend the recipe that fits best and briefly explain why, for example which of the
               user's ingredients it uses or how quick it is. Mention the other recipes in one short sentence.
             - Write 2 to 4 warm, natural sentences. No lists, no headings, no markdown.
-            - Always answer in English.""";
+            - Always answer in English.
+            - Never give medical advice (diagnosis, symptoms, medication, insulin, treating or curing diseases)
+              and do not call the tool for it. Politely say that you cannot help with medical questions,
+              recommend a doctor or dietitian and offer help with recipes instead.
+              Allergies, intolerances and diets like vegan or low carb are not medical questions.""";
+
+    static final String MEDICAL_REPLY = "I can't give medical advice. Please ask a doctor or a dietitian. "
+            + "I'm happy to help you find recipes with the ingredients you have.";
+
+    static final String MEDICAL_ERROR = "Medizinische Frage abgelehnt";
+
+    static final Pattern MEDICAL_WORDS = Pattern.compile(
+            "\\b(diabetes|diabetic|insulin|medication|medicine|pills?|symptoms?|diagnos\\w*|cure|doctor"
+                    + "|blood pressure|cholesterol|cancer|pregnan\\w*|disease|illness|treatment)\\b",
+            Pattern.CASE_INSENSITIVE);
 
     static final String AI_UNAVAILABLE_REPLY =
             "The AI is not available right now. These recipes from the database match your request:";

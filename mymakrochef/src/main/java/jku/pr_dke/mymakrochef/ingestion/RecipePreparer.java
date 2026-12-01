@@ -35,7 +35,7 @@ import java.util.Random;
 public class RecipePreparer {
 
     // Auswahlregeln für die erste Stichprobe
-    private static final int SAMPLE_SIZE = 20;
+    private static final int SAMPLE_SIZE = 100;
     private static final long RANDOM_SEED = 42;
     private static final int MIN_STEPS = 3;
     private static final int MAX_STEPS = 15;
