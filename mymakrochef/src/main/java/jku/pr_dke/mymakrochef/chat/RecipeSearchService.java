@@ -57,7 +57,7 @@ public class RecipeSearchService {
         if (searchWords.isEmpty()) {
             return List.of();
         }
-        return recipeRepository.findAll().stream()
+        return recipeRepository.findAllWithIngredients().stream()
                 .map(recipe -> new ScoredRecipe(recipe, score(recipe, searchWords)))
                 .filter(hit -> hit.score() > 0)
                 .sorted(Comparator.comparingInt(ScoredRecipe::score).reversed())
