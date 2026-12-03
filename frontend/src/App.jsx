@@ -682,7 +682,7 @@ function MainApp({onLogout}) {
                     <button
                         type="button"
                         className="logout-button"
-                        onClick={onLogout}
+                        onClick={logoutWithSave}
                     >
                         Log out
                     </button>
