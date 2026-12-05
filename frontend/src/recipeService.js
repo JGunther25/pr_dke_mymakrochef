@@ -1,12 +1,12 @@
 
 const API_URL = 'http://localhost:8080/api/chat';
 
-// Schickt Nachricht und Vorrat an das Java-Backend und liefert { reply, recipes } zurück
-export async function sendChatMessage(message, pantry) {
+// Schickt Nachricht, Vorrat und Tagesziele an das Java-Backend und liefert { reply, recipes } zurück
+export async function sendChatMessage(message, pantry, goals) {
     const response = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, pantry })
+        body: JSON.stringify({ message, pantry, goals })
     });
 
     if (!response.ok) {

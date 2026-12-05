@@ -10,7 +10,10 @@ import jku.pr_dke.mymakrochef.chat.trace.ChatTrace;
 import jku.pr_dke.mymakrochef.chat.trace.TraceWriter;
 import jku.pr_dke.mymakrochef.config.HarnessProperties;
 import jku.pr_dke.mymakrochef.dto.*;
+import jku.pr_dke.mymakrochef.nutrition.Nutrition;
+import jku.pr_dke.mymakrochef.nutrition.NutritionService;
 import jku.pr_dke.mymakrochef.recipe.Recipe;
+import jku.pr_dke.mymakrochef.recipe.RecipeIngredient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -67,12 +70,12 @@ class ChatHarnessTest {
 
     private ChatHarness harness(int maxIterations, int maxTokens, Duration maxDuration) {
         return new ChatHarness(recipeSearch, llmClient, traceWriter,
-                new HarnessProperties(maxIterations, 50, maxTokens, maxDuration));
+                new HarnessProperties(maxIterations, 50, maxTokens, maxDuration), new NutritionService());
     }
 
     private static ChatRequest request(String message) {
         return new ChatRequest(message, List.of(new PantryItem("Eggs", 2.0, "pcs", true),
-                new PantryItem("Milk", 1.0, "l", false)));
+                new PantryItem("Milk", 1.0, "l", false)), null);
     }
 
     /** Das Modell antwortet nacheinander mit den übergebenen Ergebnissen. */
@@ -117,7 +120,9 @@ class ChatHarnessTest {
                 .contains("Message: something with eggs")
                 .contains("Ingredients at home: eggs")
                 .doesNotContain("milk");
-        assertThat(sentTools.get(0)).containsExactly(ChatHarnessConstants.SEARCH_TOOL);
+        assertThat(sentTools.get(0)).containsExactly(
+                ChatHarnessConstants.SEARCH_TOOL, ChatHarnessConstants.NUTRITION_TOOL,
+                ChatHarnessConstants.REMAINING_TOOL);
 
         // Runde 2: Tool-Aufruf und Tool-Ergebnis stehen im Kontext
         List<LlmMessage> second = sentContexts.get(1);
@@ -355,7 +360,7 @@ class ChatHarnessTest {
     @Test
     void missingRequestIsRejected() {
         assertThatThrownBy(() -> harness(6).handle(null)).isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> harness(6).handle(new ChatRequest(null, null)))
+        assertThatThrownBy(() -> harness(6).handle(new ChatRequest(null, null, null)))
                 .isInstanceOf(ResponseStatusException.class);
     }
 
@@ -396,6 +401,88 @@ class ChatHarnessTest {
         ChatResponse response = harness(6).handle(request("something with cured ham"));
 
         assertThat(response.reply()).isEqualTo("Try the cured ham.");
+    }
+
+    private String nutritionToolResult(String arguments) {
+        RecipeIngredient eggs = mock(RecipeIngredient.class);
+        when(eggs.getRawText()).thenReturn("4 eggs");
+        Recipe salad = mock(Recipe.class);
+        when(salad.getId()).thenReturn(1L);
+        when(salad.getName()).thenReturn("Egg Salad");
+        when(salad.getServings()).thenReturn(2);
+        when(salad.getCalories()).thenReturn(300.0);
+        when(salad.getProtein()).thenReturn(20.0);
+        when(salad.getCarbs()).thenReturn(5.0);
+        when(salad.getFat()).thenReturn(10.0);
+        when(salad.getIngredients()).thenReturn(List.of(eggs));
+        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(salad, 2)));
+        modelAnswers(toolCall(SEARCH_EGGS), toolCall(new ToolCall("call_2", "calculate_nutrition", arguments)),
+                answer("Done."));
+
+        harness(6).handle(request("eggs"));
+
+        return sentContexts.get(2).get(5).content();
+    }
+
+    @Test
+    void nutritionToolDefaultsToOnePortion() {
+        assertThat(nutritionToolResult("{\"recipeId\":1}"))
+                .contains("\"portions\":1", "\"calories\":300.0", "\"protein\":20.0", "\"2 eggs\"");
+    }
+
+    @Test
+    void morePortionsScaleIngredientsButNotNutrition() {
+        assertThat(nutritionToolResult("{\"recipeId\":1,\"portions\":3}"))
+                .contains("\"portions\":3", "\"calories\":300.0", "\"protein\":20.0", "\"6 eggs\"");
+    }
+
+    @Test
+    void nutritionToolRejectsUnknownRecipe() {
+        assertThat(nutritionToolResult("{\"recipeId\":99}")).startsWith("Error: unknown recipeId");
+    }
+
+    @Test
+    void nutritionToolRejectsZeroPortions() {
+        assertThat(nutritionToolResult("{\"recipeId\":1,\"portions\":0}")).startsWith("Error: portions");
+    }
+
+    private String remainingToolResult(Nutrition goals, String arguments) {
+        modelAnswers(toolCall(new ToolCall("call_1", "calculate_remaining_nutrition", arguments)), answer("Done."));
+
+        harness(6).handle(new ChatRequest("What is left today?", List.of(), goals));
+
+        return sentContexts.get(1).get(3).content();
+    }
+
+    @Test
+    void remainingToolSubtractsEveryEatenPortionFromTheGoals() {
+        String result = remainingToolResult(new Nutrition(2000.0, 150.0, null, 70.0),
+                "{\"eaten\":[{\"calories\":1200,\"fat\":50},{\"calories\":300,\"protein\":20.5,\"fat\":25}]}");
+
+        assertThat(result).contains("\"calories\":500.0", "\"protein\":129.5", "\"carbs\":null", "\"fat\":-5.0");
+    }
+
+    @Test
+    void remainingToolReturnsTheGoalsIfNothingWasEaten() {
+        assertThat(remainingToolResult(new Nutrition(2000.0, null, null, null), "{\"eaten\":[]}"))
+                .contains("\"calories\":2000.0");
+    }
+
+    @Test
+    void remainingToolNeedsGoals() {
+        assertThat(remainingToolResult(null, "{\"eaten\":[]}")).startsWith("Error: no daily goals set");
+    }
+
+    @Test
+    void remainingToolNeedsAtLeastOneGoal() {
+        assertThat(remainingToolResult(new Nutrition(null, null, null, null), "{\"eaten\":[]}"))
+                .startsWith("Error: no daily goals set");
+    }
+
+    @Test
+    void remainingToolNeedsEaten() {
+        assertThat(remainingToolResult(new Nutrition(2000.0, null, null, null), "{}"))
+                .isEqualTo("Error: eaten is missing");
     }
 
     @Test
