@@ -86,7 +86,7 @@ public class ChatHarness {
         String userPrompt = "Message: " + message + "\nIngredients at home: " + pantryText;
 
         if (MEDICAL_WORDS.matcher(message).find()) {
-            traceWriter.write(new ChatTrace(timestamp, message, new ArrayList<>(pantryWords), List.of(), List.of(),
+            traceWriter.write(new ChatTrace(timestamp, message, new ArrayList<>(pantryWords), null, List.of(), List.of(),
                     false, 0, SYSTEM_PROMPT, userPrompt, null, MEDICAL_REPLY, MEDICAL_ERROR, 0, 0,
                     null, null, List.of()));
             return new ChatResponse(MEDICAL_REPLY, List.of());
@@ -105,7 +105,7 @@ public class ChatHarness {
                 .map(hit -> new RecipeHit(hit.recipe().getId(), hit.recipe().getName(), hit.score()))
                 .toList();
         // searchMillis bleibt 0: die Suche läuft jetzt innerhalb der Schleife und zählt zu llmMillis
-        traceWriter.write(new ChatTrace(timestamp, message, new ArrayList<>(pantryWords),
+        traceWriter.write(new ChatTrace(timestamp, message, new ArrayList<>(pantryWords), filters,
                 new ArrayList<>(searchWords), hits, true, loop.iterations(), SYSTEM_PROMPT, userPrompt,
                 loop.model(), loop.reply(), loop.error(), 0, loop.millis(),
                 loop.promptTokens(), loop.completionTokens(), context));

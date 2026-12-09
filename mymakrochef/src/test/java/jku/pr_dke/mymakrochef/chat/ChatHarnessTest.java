@@ -509,6 +509,7 @@ class ChatHarnessTest {
         harness(6).handle(request("eggs"), userId);
 
         verify(recipeSearch).search(Set.of("eggs"), Set.of("eggs"), filters);
+        assertThat(writtenTrace().filters()).isEqualTo(filters);
     }
 
     @Test
@@ -520,6 +521,7 @@ class ChatHarnessTest {
 
         verify(recipeSearch).search(eq(Set.of("eggs")), eq(Set.of("eggs")), isNull());
         verifyNoInteractions(profileFilters);
+        assertThat(writtenTrace().filters()).isNull();
     }
 
     @Test
