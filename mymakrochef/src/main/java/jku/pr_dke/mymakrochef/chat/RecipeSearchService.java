@@ -5,20 +5,21 @@ import jku.pr_dke.mymakrochef.dto.RecipeToolResult;
 import jku.pr_dke.mymakrochef.dto.ScoredRecipe;
 import jku.pr_dke.mymakrochef.recipe.Recipe;
 import jku.pr_dke.mymakrochef.recipe.RecipeIngredient;
-import jku.pr_dke.mymakrochef.recipe.RecipeRepository;
+import jku.pr_dke.mymakrochef.recipe.RecipeRelevance;
 import jku.pr_dke.mymakrochef.recipe.RecipeStep;
+import jku.pr_dke.mymakrochef.retrieval.RetrievalService;
 import org.springframework.stereotype.Service;
 
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Einfache Rezeptsuche per Wortvergleich (keine KI) und Aufbereitung der Rezepte als Karten.
- * Wird mit AC-13.2 zur Grundlage des Such-Tools, das das Modell selbst aufruft.
+ * Rezeptsuche für das Tool search_recipes (AC-13.2) und Aufbereitung der Rezepte als Karten.
+ * Die Suche selbst macht der {@link RetrievalService} (Relevanzschwelle, harte Filter, Reranking);
+ * diese Klasse übersetzt nur zwischen Tool und Retrieval.
  */
 @Service
 public class RecipeSearchService {
@@ -31,10 +32,10 @@ public class RecipeSearchService {
             "for", "recipe", "recipes", "want", "please", "need", "dish", "meal", "using", "from",
             "that", "this", "about", "any", "give", "show", "find", "like", "would", "could");
 
-    private final RecipeRepository recipeRepository;
+    private final RetrievalService retrievalService;
 
-    public RecipeSearchService(RecipeRepository recipeRepository) {
-        this.recipeRepository = recipeRepository;
+    public RecipeSearchService(RetrievalService retrievalService) {
+        this.retrievalService = retrievalService;
     }
 
     /** Die Wörter der Nachricht ohne Füllwörter und ohne Wörter mit weniger als 3 Buchstaben. */
@@ -49,19 +50,18 @@ public class RecipeSearchService {
     }
 
     /**
-     * Gibt jedem Rezept einen Punkt pro Zutat, deren Name eines der Suchwörter enthält,
-     * und liefert die besten Rezepte mit mindestens einem Punkt.
-     * Für die Testrezepte werden alle Rezepte geladen; für viele Rezepte gehört die Suche in die Datenbank.
+     * Sucht Rezepte zu den Zutaten, die das Modell übergibt, und liefert die besten, bester zuerst.
+     * Rezepte unter der Mindestabdeckung der Suchbegriffe kommen nicht in das Ergebnis.
+     * Die Punktzahl ist die Anzahl der getroffenen Suchbegriffe (für den Trace); sortiert wird nach dem
+     * Score des Rerankers.
      */
     public List<ScoredRecipe> search(Set<String> searchWords) {
-        if (searchWords.isEmpty()) {
+        if (searchWords == null || searchWords.isEmpty()) {
             return List.of();
         }
-        return recipeRepository.findAllWithIngredients().stream()
-                .map(recipe -> new ScoredRecipe(recipe, score(recipe, searchWords)))
-                .filter(hit -> hit.score() > 0)
-                .sorted(Comparator.comparingInt(ScoredRecipe::score).reversed())
+        return retrievalService.searchTerms(searchWords, Set.of(), null, null).hits().stream()
                 .limit(MAX_RECIPES)
+                .map(hit -> new ScoredRecipe(hit.recipe(), hit.matchedTerms()))
                 .toList();
     }
 
@@ -87,6 +87,7 @@ public class RecipeSearchService {
                 .map(RecipeStep::getInstruction)
                 .toList();
         List<String> missing = recipe.getIngredients().stream()
+                .filter(ingredient -> ingredient.getIngredient() != null)
                 .map(ingredient -> ingredient.getIngredient().getName())
                 .filter(name -> !matchesAny(name, pantryWords))
                 .distinct()
@@ -95,18 +96,8 @@ public class RecipeSearchService {
                 recipe.getCarbs(), recipe.getFat(), ingredients, steps, missing, null);
     }
 
-    private int score(Recipe recipe, Set<String> searchWords) {
-        int score = 0;
-        for (RecipeIngredient ingredient : recipe.getIngredients()) {
-            if (matchesAny(ingredient.getIngredient().getName(), searchWords)) {
-                score++;
-            }
-        }
-        return score;
-    }
-
+    /** Gleiche Wortregel wie in der Suche: "ham" trifft nicht auf "graham flour", "egg" trifft "eggs". */
     private static boolean matchesAny(String ingredientName, Set<String> words) {
-        String name = ingredientName.toLowerCase();
-        return words.stream().anyMatch(name::contains);
+        return words.stream().anyMatch(word -> RecipeRelevance.matches(ingredientName, word));
     }
 }
