@@ -35,9 +35,11 @@ public class RetrievalService {
             "how", "looking", "today", "tonight", "use", "recommend", "suggest", "suggestion");
 
     private final RecipeRepository recipeRepository;
+    private final RecipeAllergenLookup allergenLookup;
 
-    public RetrievalService(RecipeRepository recipeRepository) {
+    public RetrievalService(RecipeRepository recipeRepository, RecipeAllergenLookup allergenLookup) {
         this.recipeRepository = recipeRepository;
+        this.allergenLookup = allergenLookup;
     }
 
     /**
@@ -74,7 +76,12 @@ public class RetrievalService {
         List<Recipe> relevant = recipeRepository.findAllWithIngredients().stream()
                 .filter(recipe -> RecipeRelevance.isRelevant(recipe, searchTerms))
                 .toList();
+        // Allergene werden nur abgefragt, wenn es relevante Rezepte und Allergenfilter gibt
+        Set<Long> allergenExcluded = relevant.isEmpty() || filters == null
+                ? Set.of()
+                : allergenLookup.recipeIdsToExclude(filters.allergens());
         List<Recipe> allowed = relevant.stream()
+                .filter(recipe -> !allergenExcluded.contains(recipe.getId()))
                 .filter(recipe -> RecipeHardFilter.matches(recipe, filters))
                 .toList();
         List<RetrievalHit> hits = RecipeReranker.rank(allowed, searchTerms, pantryTerms, budget).stream()

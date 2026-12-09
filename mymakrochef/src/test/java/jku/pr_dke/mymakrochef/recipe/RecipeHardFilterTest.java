@@ -14,6 +14,7 @@ import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -150,7 +151,7 @@ class RecipeHardFilterTest {
         RecipeRepository repository = mock(RecipeRepository.class, withSettings().mockMaker(MockMakers.SUBCLASS));
         when(repository.findAllWithIngredients()).thenReturn(List.of(recipe()));
 
-        RetrievalResult result = new RetrievalService(repository)
+        RetrievalResult result = new RetrievalService(repository, codes -> Set.of())
                 .search(new RetrievalRequest("rice", List.of(), filters(null, null, 10)));
 
         assertTrue(result.hits().isEmpty());
@@ -167,7 +168,7 @@ class RecipeHardFilterTest {
         when(repository.findAllWithIngredients())
                 .thenReturn(List.of(rejected, rejected, rejected, rejected, rejected, accepted));
 
-        RetrievalResult result = new RetrievalService(repository)
+        RetrievalResult result = new RetrievalService(repository, codes -> Set.of())
                 .search(new RetrievalRequest("rice", List.of(), filters(null, null, 30)));
 
         assertEquals(List.of(2L), result.hits().stream().map(hit -> hit.recipeId()).toList());

@@ -30,6 +30,11 @@ public final class RecipeHardFilter {
 
     private RecipeHardFilter() {}
 
+    /**
+     * Prüft alle Filter, die sich am geladenen Rezept prüfen lassen.
+     * Allergene ({@link RecipeFilters#allergens()}) prüft der {@code RetrievalService} über die Datenbank;
+     * wer diese Methode allein aufruft, schließt also keine Allergene aus.
+     */
     public static boolean matches(Recipe recipe, RecipeFilters filters) {
         if (filters == null) {
             return true;

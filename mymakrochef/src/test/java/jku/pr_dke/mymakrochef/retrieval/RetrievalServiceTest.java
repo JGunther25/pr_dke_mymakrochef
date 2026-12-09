@@ -11,7 +11,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockMakers;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -24,7 +26,7 @@ class RetrievalServiceTest {
     @BeforeEach
     void setUp() {
         repository = mock(RecipeRepository.class, withSettings().mockMaker(MockMakers.SUBCLASS));
-        service = new RetrievalService(repository);
+        service = new RetrievalService(repository, codes -> Set.of());
     }
 
     @Test
@@ -147,7 +149,7 @@ class RetrievalServiceTest {
                 recipe(1, "vegan", "brown rice"), recipe(2, "vegan", "rice", "brown sugar")));
 
         RetrievalResult result = service.searchTerms(
-                new java.util.LinkedHashSet<>(List.of(" Brown Rice ", "", "brown rice")), null, null, null);
+                new LinkedHashSet<>(List.of(" Brown Rice ", "", "brown rice")), null, null, null);
 
         assertEquals(List.of("brown rice"), result.searchTerms());
         assertEquals(List.of(1L), result.hits().stream().map(RetrievalHit::recipeId).toList());
@@ -155,7 +157,7 @@ class RetrievalServiceTest {
 
     @Test
     void searchTermsWithoutTermsDoesNotTouchTheDatabase() {
-        RetrievalResult result = service.searchTerms(java.util.Set.of(" "), null, null, null);
+        RetrievalResult result = service.searchTerms(Set.of(" "), null, null, null);
 
         assertEquals(RetrievalOutcome.NO_SEARCH_TERMS, result.outcome());
         verifyNoInteractions(repository);

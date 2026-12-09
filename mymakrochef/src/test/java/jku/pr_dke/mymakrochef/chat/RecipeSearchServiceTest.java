@@ -40,7 +40,7 @@ class RecipeSearchServiceTest {
     @BeforeEach
     void setUp() {
         repository = mock(RecipeRepository.class, withSettings().mockMaker(MockMakers.SUBCLASS));
-        search = new RecipeSearchService(new RetrievalService(repository));
+        search = new RecipeSearchService(new RetrievalService(repository, codes -> Set.of()));
     }
 
     @Test
