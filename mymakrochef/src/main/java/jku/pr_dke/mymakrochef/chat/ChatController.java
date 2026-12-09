@@ -1,5 +1,7 @@
 package jku.pr_dke.mymakrochef.chat;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jku.pr_dke.mymakrochef.auth.AuthService;
 import jku.pr_dke.mymakrochef.dto.ChatRequest;
 import jku.pr_dke.mymakrochef.dto.ChatResponse;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -16,13 +18,15 @@ import org.springframework.web.bind.annotation.RestController;
 public class ChatController {
 
     private final ChatHarness harness;
+    private final AuthService authService;
 
-    public ChatController(ChatHarness harness) {
+    public ChatController(ChatHarness harness, AuthService authService) {
         this.harness = harness;
+        this.authService = authService;
     }
 
     @PostMapping("/chat")
-    public ChatResponse chat(@RequestBody ChatRequest request) {
-        return harness.handle(request);
+    public ChatResponse chat(@RequestBody ChatRequest request, HttpServletRequest httpRequest) {
+        return harness.handle(request, authService.userIdOrNull(httpRequest));
     }
 }

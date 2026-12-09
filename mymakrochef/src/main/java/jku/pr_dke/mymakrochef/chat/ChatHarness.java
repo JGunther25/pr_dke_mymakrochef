@@ -12,6 +12,8 @@ import jku.pr_dke.mymakrochef.nutrition.Nutrition;
 import jku.pr_dke.mymakrochef.nutrition.NutritionArgs;
 import jku.pr_dke.mymakrochef.nutrition.NutritionService;
 import jku.pr_dke.mymakrochef.nutrition.RemainingArgs;
+import jku.pr_dke.mymakrochef.recipe.RecipeFilters;
+import jku.pr_dke.mymakrochef.retrieval.ProfileFilters;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -28,6 +30,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static jku.pr_dke.mymakrochef.chat.ChatHarnessConstants.*;
@@ -56,17 +59,24 @@ public class ChatHarness {
     private final TraceWriter traceWriter;
     private final HarnessProperties properties;
     private final NutritionService nutritionService;
+    private final ProfileFilters profileFilters;
 
     public ChatHarness(RecipeSearchService recipeSearch, LlmClient llmClient, TraceWriter traceWriter,
-                       HarnessProperties properties, NutritionService nutritionService) {
+                       HarnessProperties properties, NutritionService nutritionService,
+                       ProfileFilters profileFilters) {
         this.recipeSearch = recipeSearch;
         this.llmClient = llmClient;
         this.traceWriter = traceWriter;
         this.properties = properties;
         this.nutritionService = nutritionService;
+        this.profileFilters = profileFilters;
     }
 
     public ChatResponse handle(ChatRequest request) {
+        return handle(request, null);
+    }
+
+    public ChatResponse handle(ChatRequest request, UUID userId) {
         String message = validate(request);
         String timestamp = OffsetDateTime.now().toString();
         Set<String> pantryWords = selectedPantryNames(request.pantry());
@@ -81,6 +91,7 @@ public class ChatHarness {
                     null, null, List.of()));
             return new ChatResponse(MEDICAL_REPLY, List.of());
         }
+        RecipeFilters filters = userId == null ? null : profileFilters.forUser(userId);
         List<LlmMessage> context = new ArrayList<>();
         context.add(LlmMessage.system(SYSTEM_PROMPT));
         context.add(LlmMessage.user(userPrompt));
@@ -88,7 +99,7 @@ public class ChatHarness {
         // Werden von den Tool-Aufrufen gefüllt
         Set<String> searchWords = new LinkedHashSet<>();
         Map<Long, ScoredRecipe> found = new LinkedHashMap<>();
-        LoopResult loop = runLoop(context, searchWords, found, request.goals());
+        LoopResult loop = runLoop(context, searchWords, found, new UserContext(pantryWords, filters, request.goals()));
 
         List<RecipeHit> hits = found.values().stream()
                 .map(hit -> new RecipeHit(hit.recipe().getId(), hit.recipe().getName(), hit.score()))
@@ -122,7 +133,7 @@ public class ChatHarness {
      * Jede Antwort des Modells wird an den Kontext angehängt, damit die nächste Runde sie sieht.
      */
     LoopResult runLoop(List<LlmMessage> context, Set<String> searchWords, Map<Long, ScoredRecipe> found,
-                       Nutrition goals) {
+                       UserContext user) {
         long start = System.nanoTime();
         Instant deadline = Instant.now().plus(properties.maxDuration());
         int iterations = 0;
@@ -159,7 +170,7 @@ public class ChatHarness {
                 for (ToolCall call : result.toolCalls()) {
                     String toolResult;
                     try {
-                        toolResult = runTool(call, searchWords, found, goals);
+                        toolResult = runTool(call, searchWords, found, user);
                     } catch (JacksonException e) {
                         toolResult = "Error: arguments are not valid JSON";
                     } catch (RuntimeException e) {
@@ -206,12 +217,12 @@ public class ChatHarness {
      * Die Suchwörter und gefundenen Rezepte werden für Trace und Rezeptkarten gesammelt.
      */
     private String runTool(ToolCall call, Set<String> searchWords, Map<Long, ScoredRecipe> found,
-                           Nutrition goals) {
+                           UserContext user) {
         if (NUTRITION_TOOL.name().equals(call.name())) {
             return runNutritionTool(call, found);
         }
         if (REMAINING_TOOL.name().equals(call.name())) {
-            return runRemainingTool(call, goals);
+            return runRemainingTool(call, user.goals());
         }
         if (!SEARCH_TOOL.name().equals(call.name())) {
             return "Error: unknown tool " + call.name();
@@ -228,10 +239,11 @@ public class ChatHarness {
         }
         searchWords.addAll(words);
 
-        List<ScoredRecipe> hits = recipeSearch.search(words);
+        SearchResult result = recipeSearch.search(words, user.pantry(), user.filters());
+        List<ScoredRecipe> hits = result.hits();
         hits.forEach(hit -> found.putIfAbsent(hit.recipe().getId(), hit));
         if (hits.isEmpty()) {
-            return "No recipes found for " + words;
+            return "{\"status\":\"NO_MATCH\",\"reason\":\"" + result.outcome() + "\"}";
         }
         // Das Modell bekommt die Rezepte als JSON-Liste, z. B. [{"id":1,"name":"Egg Salad","calories":300.0,...}]
         List<RecipeToolResult> results = hits.stream()

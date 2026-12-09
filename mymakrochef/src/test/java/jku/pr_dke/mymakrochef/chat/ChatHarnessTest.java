@@ -13,6 +13,9 @@ import jku.pr_dke.mymakrochef.dto.*;
 import jku.pr_dke.mymakrochef.nutrition.Nutrition;
 import jku.pr_dke.mymakrochef.nutrition.NutritionService;
 import jku.pr_dke.mymakrochef.recipe.Recipe;
+import jku.pr_dke.mymakrochef.recipe.RecipeFilters;
+import jku.pr_dke.mymakrochef.retrieval.ProfileFilters;
+import jku.pr_dke.mymakrochef.retrieval.RetrievalOutcome;
 import jku.pr_dke.mymakrochef.recipe.RecipeIngredient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,12 +29,15 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -48,6 +54,7 @@ class ChatHarnessTest {
     private final RecipeSearchService recipeSearch = mock(RecipeSearchService.class);
     private final LlmClient llmClient = mock(LlmClient.class);
     private final TraceWriter traceWriter = mock(TraceWriter.class);
+    private final ProfileFilters profileFilters = mock(ProfileFilters.class);
 
     private final Recipe recipe = new Recipe();
     private final RecipeCard card = new RecipeCard(1L, "Egg Salad", 300.0, 20.0, 5.0, 10.0,
@@ -70,7 +77,12 @@ class ChatHarnessTest {
 
     private ChatHarness harness(int maxIterations, int maxTokens, Duration maxDuration) {
         return new ChatHarness(recipeSearch, llmClient, traceWriter,
-                new HarnessProperties(maxIterations, 50, maxTokens, maxDuration), new NutritionService());
+                new HarnessProperties(maxIterations, 50, maxTokens, maxDuration), new NutritionService(),
+                profileFilters);
+    }
+
+    private static SearchResult found(ScoredRecipe hit) {
+        return new SearchResult(List.of(hit), RetrievalOutcome.FOUND);
     }
 
     private static ChatRequest request(String message) {
@@ -104,7 +116,7 @@ class ChatHarnessTest {
 
     @Test
     void modelCallsSearchToolAndAnswersWithItsResult() {
-        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 2)));
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(recipe, 2)));
         modelAnswers(toolCall(SEARCH_EGGS), answer("Try the egg salad!"));
 
         ChatResponse response = harness(6).handle(request("  something with eggs  "));
@@ -112,7 +124,7 @@ class ChatHarnessTest {
         assertThat(response.reply()).isEqualTo("Try the egg salad!");
         assertThat(response.recipes()).containsExactly(card);
         // Argumente des Modells werden bereinigt an die Suche gegeben
-        verify(recipeSearch).search(Set.of("eggs"));
+        verify(recipeSearch).search(eq(Set.of("eggs")), eq(Set.of("eggs")), isNull());
 
         // Runde 1: nur System- und Benutzer-Nachricht, das Tool wird angeboten
         assertThat(sentContexts.get(0)).extracting(LlmMessage::role).containsExactly(Role.SYSTEM, Role.USER);
@@ -145,7 +157,7 @@ class ChatHarnessTest {
 
     @Test
     void toolResultContainsIdNutritionAndIngredientsAsJson() {
-        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 2)));
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(recipe, 2)));
         modelAnswers(toolCall(SEARCH_EGGS), answer("Try the egg salad!"));
 
         harness(6).handle(request("eggs"));
@@ -157,7 +169,7 @@ class ChatHarnessTest {
 
     @Test
     void twoToolCallsInOneRoundGiveTwoResultsInTheSameOrder() {
-        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 1)));
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(recipe, 1)));
         ToolCall searchSpinach = new ToolCall("call_2", "search_recipes", "{\"ingredients\":[\"spinach\"]}");
         LlmResult bothCalls = new LlmResult(null, "gemini/test", 50, 10, List.of(SEARCH_EGGS, searchSpinach));
         modelAnswers(bothCalls, answer("Done."));
@@ -174,7 +186,7 @@ class ChatHarnessTest {
 
     @Test
     void toolResultsStayInTheContextForLaterRounds() {
-        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 1)));
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(recipe, 1)));
         ToolCall secondSearch = new ToolCall("call_2", "search_recipes", "{\"ingredients\":[\"spinach\"]}");
         modelAnswers(toolCall(SEARCH_EGGS), toolCall(secondSearch), answer("Done."));
 
@@ -190,7 +202,7 @@ class ChatHarnessTest {
 
     @Test
     void traceContainsTheWholeContext() {
-        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 2)));
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(recipe, 2)));
         modelAnswers(toolCall(SEARCH_EGGS), answer("Try the egg salad!"));
 
         harness(6).handle(request("eggs"));
@@ -211,20 +223,20 @@ class ChatHarnessTest {
 
         assertThat(response.reply()).isEqualTo("Hi! Which ingredients do you have?");
         assertThat(response.recipes()).isEmpty();
-        verify(recipeSearch, never()).search(anySet());
+        verify(recipeSearch, never()).search(anySet(), anySet(), any());
         assertThat(writtenTrace().iterations()).isEqualTo(1);
     }
 
     @Test
     void emptySearchResultIsReportedToTheModel() {
-        when(recipeSearch.search(anySet())).thenReturn(List.of());
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(new SearchResult(List.of(), RetrievalOutcome.NOT_RELEVANT));
         modelAnswers(toolCall(SEARCH_EGGS), answer("Sorry, nothing found."));
 
         ChatResponse response = harness(6).handle(request("something with eggs"));
 
         assertThat(response.reply()).isEqualTo("Sorry, nothing found.");
         assertThat(response.recipes()).isEmpty();
-        assertThat(sentContexts.get(1).get(3).content()).startsWith("No recipes found");
+        assertThat(sentContexts.get(1).get(3).content()).isEqualTo("{\"status\":\"NO_MATCH\",\"reason\":\"NOT_RELEVANT\"}");
     }
 
     @Test
@@ -235,7 +247,7 @@ class ChatHarnessTest {
 
         assertThat(response.reply()).isEqualTo("I can only search recipes.");
         assertThat(sentContexts.get(1).get(3).content()).isEqualTo("Error: unknown tool order_pizza");
-        verify(recipeSearch, never()).search(anySet());
+        verify(recipeSearch, never()).search(anySet(), anySet(), any());
     }
 
     @Test
@@ -247,7 +259,7 @@ class ChatHarnessTest {
 
         assertThat(response.reply()).isEqualTo("Let me try again.");
         assertThat(sentContexts.get(1).get(3).content()).isEqualTo("Error: arguments are not valid JSON");
-        verify(recipeSearch, never()).search(anySet());
+        verify(recipeSearch, never()).search(anySet(), anySet(), any());
     }
 
     @Test
@@ -259,12 +271,12 @@ class ChatHarnessTest {
 
         assertThat(response.reply()).isEqualTo("Which ingredients?");
         assertThat(sentContexts.get(1).get(3).content()).isEqualTo("Error: ingredients must not be empty");
-        verify(recipeSearch, never()).search(anySet());
+        verify(recipeSearch, never()).search(anySet(), anySet(), any());
     }
 
     @Test
     void failingSearchIsReportedToTheModel() {
-        when(recipeSearch.search(anySet())).thenThrow(new IllegalStateException("SQL error in select ..."));
+        when(recipeSearch.search(anySet(), anySet(), any())).thenThrow(new IllegalStateException("SQL error in select ..."));
         modelAnswers(toolCall(SEARCH_EGGS), answer("The search is not working right now."));
 
         ChatResponse response = harness(6).handle(request("eggs"));
@@ -276,7 +288,7 @@ class ChatHarnessTest {
 
     @Test
     void failingCallDoesNotStopTheOtherCallInTheSameRound() {
-        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 1)));
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(recipe, 1)));
         ToolCall broken = new ToolCall("call_0", "search_recipes", "not json");
         LlmResult bothCalls = new LlmResult(null, "gemini/test", 50, 10, List.of(broken, SEARCH_EGGS));
         modelAnswers(bothCalls, answer("Try the egg salad!"));
@@ -293,7 +305,7 @@ class ChatHarnessTest {
 
     @Test
     void iterationLimitStopsAModelThatKeepsCallingTools() {
-        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 1)));
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(recipe, 1)));
         modelAnswers(toolCall(SEARCH_EGGS)); // ruft immer wieder das Tool auf
 
         ChatResponse response = harness(2).handle(request("eggs"));
@@ -316,7 +328,7 @@ class ChatHarnessTest {
 
     @Test
     void tokenLimitStopsTheLoop() {
-        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(recipe, 1)));
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(recipe, 1)));
         modelAnswers(new LlmResult(null, "gemini/test", 14_000, 1_000, List.of(SEARCH_EGGS)));
 
         ChatResponse response = harness(6, 20_000, Duration.ofSeconds(30)).handle(request("eggs"));
@@ -339,7 +351,7 @@ class ChatHarnessTest {
 
     @Test
     void limitReplyWithoutRecipesDoesNotPromiseRecipes() {
-        when(recipeSearch.search(anySet())).thenReturn(List.of());
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(new SearchResult(List.of(), RetrievalOutcome.NOT_RELEVANT));
         modelAnswers(toolCall(SEARCH_EGGS));
 
         ChatResponse response = harness(2).handle(request("eggs"));
@@ -378,7 +390,7 @@ class ChatHarnessTest {
         assertThat(response.reply()).isEqualTo(ChatHarnessConstants.MEDICAL_REPLY);
         assertThat(response.recipes()).isEmpty();
         verifyNoInteractions(llmClient);
-        verify(recipeSearch, never()).search(anySet());
+        verify(recipeSearch, never()).search(anySet(), anySet(), any());
         ChatTrace trace = writtenTrace();
         assertThat(trace.llmCalled()).isFalse();
         assertThat(trace.error()).isEqualTo(ChatHarnessConstants.MEDICAL_ERROR);
@@ -415,7 +427,7 @@ class ChatHarnessTest {
         when(salad.getCarbs()).thenReturn(5.0);
         when(salad.getFat()).thenReturn(10.0);
         when(salad.getIngredients()).thenReturn(List.of(eggs));
-        when(recipeSearch.search(anySet())).thenReturn(List.of(new ScoredRecipe(salad, 2)));
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(salad, 2)));
         modelAnswers(toolCall(SEARCH_EGGS), toolCall(new ToolCall("call_2", "calculate_nutrition", arguments)),
                 answer("Done."));
 
@@ -483,6 +495,44 @@ class ChatHarnessTest {
     void remainingToolNeedsEaten() {
         assertThat(remainingToolResult(new Nutrition(2000.0, null, null, null), "{}"))
                 .isEqualTo("Error: eaten is missing");
+    }
+
+    @Test
+    void searchGetsTheFiltersFromTheProfileAndTheSelectedPantry() {
+        UUID userId = UUID.randomUUID();
+        RecipeFilters filters = new RecipeFilters(RecipeFilters.Diet.VEGAN, null, null, null, null, null,
+                Set.of("peanuts"));
+        when(profileFilters.forUser(userId)).thenReturn(filters);
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(recipe, 1)));
+        modelAnswers(toolCall(SEARCH_EGGS), answer("Done."));
+
+        harness(6).handle(request("eggs"), userId);
+
+        verify(recipeSearch).search(Set.of("eggs"), Set.of("eggs"), filters);
+    }
+
+    @Test
+    void searchWithoutLoginHasNoFilters() {
+        when(recipeSearch.search(anySet(), anySet(), any())).thenReturn(found(new ScoredRecipe(recipe, 1)));
+        modelAnswers(toolCall(SEARCH_EGGS), answer("Done."));
+
+        harness(6).handle(request("eggs"), null);
+
+        verify(recipeSearch).search(eq(Set.of("eggs")), eq(Set.of("eggs")), isNull());
+        verifyNoInteractions(profileFilters);
+    }
+
+    @Test
+    void noMatchBecauseOfFiltersIsReportedWithReason() {
+        when(recipeSearch.search(anySet(), anySet(), any()))
+                .thenReturn(new SearchResult(List.of(), RetrievalOutcome.FILTERS_EXCLUDED_ALL));
+        modelAnswers(toolCall(SEARCH_EGGS), answer("Your allergies exclude all recipes."));
+
+        ChatResponse response = harness(6).handle(request("eggs"));
+
+        assertThat(response.recipes()).isEmpty();
+        assertThat(sentContexts.get(1).get(3).content())
+                .isEqualTo("{\"status\":\"NO_MATCH\",\"reason\":\"FILTERS_EXCLUDED_ALL\"}");
     }
 
     @Test

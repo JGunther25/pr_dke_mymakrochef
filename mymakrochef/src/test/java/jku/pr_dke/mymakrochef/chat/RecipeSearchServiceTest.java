@@ -10,10 +10,12 @@ import jku.pr_dke.mymakrochef.dto.ChatResponse;
 import jku.pr_dke.mymakrochef.dto.PantryItem;
 import jku.pr_dke.mymakrochef.dto.RecipeCard;
 import jku.pr_dke.mymakrochef.dto.ScoredRecipe;
+import jku.pr_dke.mymakrochef.nutrition.NutritionService;
 import jku.pr_dke.mymakrochef.recipe.Ingredient;
 import jku.pr_dke.mymakrochef.recipe.Recipe;
 import jku.pr_dke.mymakrochef.recipe.RecipeIngredient;
 import jku.pr_dke.mymakrochef.recipe.RecipeRepository;
+import jku.pr_dke.mymakrochef.retrieval.ProfileFilters;
 import jku.pr_dke.mymakrochef.retrieval.RetrievalService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,8 +47,8 @@ class RecipeSearchServiceTest {
 
     @Test
     void emptySearchDoesNotTouchTheDatabase() {
-        assertThat(search.search(Set.of())).isEmpty();
-        assertThat(search.search(null)).isEmpty();
+        assertThat(search.search(Set.of(), Set.of(), null).hits()).isEmpty();
+        assertThat(search.search(null, Set.of(), null).hits()).isEmpty();
         verifyNoInteractions(repository);
     }
 
@@ -56,7 +58,7 @@ class RecipeSearchServiceTest {
         when(repository.findAllWithIngredients()).thenReturn(List.of(
                 recipe(1, "rice"), recipe(2, "rice", "chicken")));
 
-        List<ScoredRecipe> hits = search.search(Set.of("rice", "chicken", "onion"));
+        List<ScoredRecipe> hits = search.search(Set.of("rice", "chicken", "onion"), Set.of(), null).hits();
 
         assertThat(hits).extracting(hit -> hit.recipe().getId()).containsExactly(2L);
         assertThat(hits.getFirst().score()).isEqualTo(2);
@@ -67,7 +69,7 @@ class RecipeSearchServiceTest {
         when(repository.findAllWithIngredients()).thenReturn(List.of(
                 recipe(1, "graham flour"), recipe(2, "smoked ham")));
 
-        assertThat(search.search(Set.of("ham")))
+        assertThat(search.search(Set.of("ham"), Set.of(), null).hits())
                 .extracting(hit -> hit.recipe().getId()).containsExactly(2L);
     }
 
@@ -76,7 +78,7 @@ class RecipeSearchServiceTest {
         when(repository.findAllWithIngredients()).thenReturn(List.of(
                 recipe(1, "chicken thighs", "breast of lamb"), recipe(2, "boneless chicken breasts")));
 
-        assertThat(search.search(Set.of("Chicken Breast")))
+        assertThat(search.search(Set.of("Chicken Breast"), Set.of(), null).hits())
                 .extracting(hit -> hit.recipe().getId()).containsExactly(2L);
     }
 
@@ -86,12 +88,12 @@ class RecipeSearchServiceTest {
                 recipe(1, "egg"), recipe(2, "eggs", "spinach"), recipe(3, "egg"),
                 recipe(4, "egg"), recipe(5, "egg")));
 
-        List<ScoredRecipe> hits = search.search(Set.of("egg", "spinach"));
+        List<ScoredRecipe> hits = search.search(Set.of("egg", "spinach"), Set.of(), null).hits();
 
         // Rezept 2 trifft beide Begriffe, die übrigen nur einen (50 %, unter der Schwelle)
         assertThat(hits).extracting(hit -> hit.recipe().getId()).containsExactly(2L);
 
-        List<ScoredRecipe> eggsOnly = search.search(Set.of("egg"));
+        List<ScoredRecipe> eggsOnly = search.search(Set.of("egg"), Set.of(), null).hits();
         assertThat(eggsOnly).hasSize(RecipeSearchService.MAX_RECIPES);
     }
 
@@ -116,10 +118,11 @@ class RecipeSearchServiceTest {
                         List.of(new ToolCall("call_1", "search_recipes", "{\"ingredients\":[\"eggs\"]}"))),
                 new LlmResult("Try recipe 1!", "gemini/test", 80, 20));
         ChatHarness harness = new ChatHarness(search, llm, mock(TraceWriter.class),
-                new HarnessProperties(6, 500, 100_000, Duration.ofSeconds(30)));
+                new HarnessProperties(6, 500, 100_000, Duration.ofSeconds(30)), new NutritionService(),
+                mock(ProfileFilters.class));
 
         ChatResponse response = harness.handle(new ChatRequest("something with eggs",
-                List.of(new PantryItem("Eggs", 2.0, "pcs", true))));
+                List.of(new PantryItem("Eggs", 2.0, "pcs", true)), null));
 
         assertThat(response.reply()).isEqualTo("Try recipe 1!");
         assertThat(response.recipes()).extracting(RecipeCard::id).containsExactly(1L);

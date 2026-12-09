@@ -18,7 +18,12 @@ final class ChatHarnessConstants {
 
             Rules:
             - Only talk about recipes the tool returned. Never invent recipes, ingredients or amounts.
-            - If the tool finds nothing, say so and suggest other ingredients in English.
+            - Search with 1 to 3 main ingredients. A recipe must contain most of the searched ingredients.
+            - The search always applies the user's diet and allergies from the profile. Never ignore them
+              and never suggest recipes or ingredients that break them.
+            - If search_recipes returns status NO_MATCH, no recipe is shown. Reason NOT_RELEVANT: no recipe
+              contains the ingredients, suggest fewer or other ingredients in English. Reason FILTERS_EXCLUDED_ALL:
+              there are recipes, but the user's diet or allergies exclude all of them; say so.
             - Do not repeat ingredient lists, amounts or steps; the cards already show them.
             - Recommend the recipe that fits best and briefly explain why, for example which of the
               user's ingredients it uses or how quick it is. Mention the other recipes in one short sentence.
@@ -64,7 +69,8 @@ final class ChatHarnessConstants {
     static final ToolDefinition SEARCH_TOOL = new ToolDefinition(
             "search_recipes",
             "Searches the recipe database for recipes that contain the given ingredients. "
-                    + "Returns up to 3 recipes, best match first.",
+                    + "The user's diet and allergies are applied automatically. "
+                    + "Returns up to 3 recipes, best match first, or a NO_MATCH status with a reason.",
             Map.of("type", "object",
                     "properties", Map.of("ingredients", Map.of(
                             "type", "array",

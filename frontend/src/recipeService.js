@@ -5,6 +5,7 @@ const API_URL = 'http://localhost:8080/api/chat';
 export async function sendChatMessage(message, pantry, goals) {
     const response = await fetch(API_URL, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message, pantry, goals })
     });
