@@ -1,0 +1,142 @@
+package jku.pr_dke.mymakrochef.chat;
+
+import jku.pr_dke.mymakrochef.ai.LlmClient;
+import jku.pr_dke.mymakrochef.ai.LlmResult;
+import jku.pr_dke.mymakrochef.ai.ToolCall;
+import jku.pr_dke.mymakrochef.chat.trace.TraceWriter;
+import jku.pr_dke.mymakrochef.config.HarnessProperties;
+import jku.pr_dke.mymakrochef.dto.ChatRequest;
+import jku.pr_dke.mymakrochef.dto.ChatResponse;
+import jku.pr_dke.mymakrochef.dto.PantryItem;
+import jku.pr_dke.mymakrochef.dto.RecipeCard;
+import jku.pr_dke.mymakrochef.dto.ScoredRecipe;
+import jku.pr_dke.mymakrochef.recipe.Ingredient;
+import jku.pr_dke.mymakrochef.recipe.Recipe;
+import jku.pr_dke.mymakrochef.recipe.RecipeIngredient;
+import jku.pr_dke.mymakrochef.recipe.RecipeRepository;
+import jku.pr_dke.mymakrochef.retrieval.RetrievalService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.MockMakers;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.*;
+
+/**
+ * Prüft, dass das Tool search_recipes die Retrieval-Logik nutzt: Relevanzschwelle, ganze Wörter,
+ * Reranking und Begrenzung auf 3 Rezepte. Mit echtem RetrievalService, ohne Datenbank und ohne LLM.
+ */
+class RecipeSearchServiceTest {
+
+    private RecipeRepository repository;
+    private RecipeSearchService search;
+
+    @BeforeEach
+    void setUp() {
+        repository = mock(RecipeRepository.class, withSettings().mockMaker(MockMakers.SUBCLASS));
+        search = new RecipeSearchService(new RetrievalService(repository, codes -> Set.of()));
+    }
+
+    @Test
+    void emptySearchDoesNotTouchTheDatabase() {
+        assertThat(search.search(Set.of())).isEmpty();
+        assertThat(search.search(null)).isEmpty();
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void recipesBelowTheMinimumCoverageAreNotReturned() {
+        // 1 von 3 Suchbegriffen reicht nicht (Mindestabdeckung 60 %), 2 von 3 schon
+        when(repository.findAllWithIngredients()).thenReturn(List.of(
+                recipe(1, "rice"), recipe(2, "rice", "chicken")));
+
+        List<ScoredRecipe> hits = search.search(Set.of("rice", "chicken", "onion"));
+
+        assertThat(hits).extracting(hit -> hit.recipe().getId()).containsExactly(2L);
+        assertThat(hits.getFirst().score()).isEqualTo(2);
+    }
+
+    @Test
+    void onlyWholeWordsMatch() {
+        when(repository.findAllWithIngredients()).thenReturn(List.of(
+                recipe(1, "graham flour"), recipe(2, "smoked ham")));
+
+        assertThat(search.search(Set.of("ham")))
+                .extracting(hit -> hit.recipe().getId()).containsExactly(2L);
+    }
+
+    @Test
+    void multiWordIngredientsFromTheModelStayTogether() {
+        when(repository.findAllWithIngredients()).thenReturn(List.of(
+                recipe(1, "chicken thighs", "breast of lamb"), recipe(2, "boneless chicken breasts")));
+
+        assertThat(search.search(Set.of("Chicken Breast")))
+                .extracting(hit -> hit.recipe().getId()).containsExactly(2L);
+    }
+
+    @Test
+    void bestRankedRecipesComeFirstAndAtMostThreeAreReturned() {
+        when(repository.findAllWithIngredients()).thenReturn(List.of(
+                recipe(1, "egg"), recipe(2, "eggs", "spinach"), recipe(3, "egg"),
+                recipe(4, "egg"), recipe(5, "egg")));
+
+        List<ScoredRecipe> hits = search.search(Set.of("egg", "spinach"));
+
+        // Rezept 2 trifft beide Begriffe, die übrigen nur einen (50 %, unter der Schwelle)
+        assertThat(hits).extracting(hit -> hit.recipe().getId()).containsExactly(2L);
+
+        List<ScoredRecipe> eggsOnly = search.search(Set.of("egg"));
+        assertThat(eggsOnly).hasSize(RecipeSearchService.MAX_RECIPES);
+    }
+
+    @Test
+    void cardListsMissingIngredientsByWholeWordsAndSkipsLinesWithoutIngredient() {
+        Recipe recipe = recipe(1, "eggs", "ham");
+        RecipeIngredient withoutIngredient = new RecipeIngredient();
+        ReflectionTestUtils.setField(withoutIngredient, "rawText", "a pinch of love");
+        recipe.getIngredients().add(withoutIngredient);
+
+        RecipeCard card = search.toCard(recipe, Set.of("egg", "graham"));
+
+        assertThat(card.missingIngredients()).containsExactly("ham");
+    }
+
+    @Test
+    void toolCallFromTheModelReachesTheRetrievalAndReturnsCards() {
+        when(repository.findAllWithIngredients()).thenReturn(List.of(recipe(1, "eggs"), recipe(2, "flour")));
+        LlmClient llm = mock(LlmClient.class);
+        when(llm.chat(anyList(), anyList())).thenReturn(
+                new LlmResult(null, "gemini/test", 50, 10,
+                        List.of(new ToolCall("call_1", "search_recipes", "{\"ingredients\":[\"eggs\"]}"))),
+                new LlmResult("Try recipe 1!", "gemini/test", 80, 20));
+        ChatHarness harness = new ChatHarness(search, llm, mock(TraceWriter.class),
+                new HarnessProperties(6, 500, 100_000, Duration.ofSeconds(30)));
+
+        ChatResponse response = harness.handle(new ChatRequest("something with eggs",
+                List.of(new PantryItem("Eggs", 2.0, "pcs", true))));
+
+        assertThat(response.reply()).isEqualTo("Try recipe 1!");
+        assertThat(response.recipes()).extracting(RecipeCard::id).containsExactly(1L);
+    }
+
+    private static Recipe recipe(long id, String... ingredientNames) {
+        Recipe recipe = new Recipe();
+        ReflectionTestUtils.setField(recipe, "id", id);
+        ReflectionTestUtils.setField(recipe, "name", "Recipe " + id);
+        for (String name : ingredientNames) {
+            Ingredient ingredient = new Ingredient();
+            ReflectionTestUtils.setField(ingredient, "name", name);
+            RecipeIngredient line = new RecipeIngredient();
+            ReflectionTestUtils.setField(line, "ingredient", ingredient);
+            ReflectionTestUtils.setField(line, "rawText", "1 " + name);
+            recipe.getIngredients().add(line);
+        }
+        return recipe;
+    }
+}
