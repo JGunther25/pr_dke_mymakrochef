@@ -36,11 +36,9 @@ Noch nicht angebunden, weil dafür Harness und Chat-Request geändert werden mü
 
 ## Keine passenden Treffer (#13 / US-12)
 
-Die Änderungen liegen auf `feature/13-no-matching-recipes`. Dieser Branch baut auf
-`feature/10-hard-recipe-filters` auf, damit die Filterprüfung zusammen mit dem Verhalten
-ohne Treffer getestet werden kann. Ein PR für #13 kann zunächst #10 als Zielbranch
-verwenden. Ein direkter Merge nach `main` würde auch die Änderungen von #10 enthalten
-und ist vorerst nicht vorgesehen.
+Ziel: Wenn kein Rezept passt, empfiehlt der Chat nichts, nennt den Grund und lockert keine Einschränkung.
+
+### Relevanzschwelle (AC-12.2)
 
 Die aktuelle Wortsuche verlangt mindestens **60 % Suchbegriff-Abdeckung**:
 Anzahl der unterschiedlichen passenden Suchbegriffe geteilt durch die Anzahl aller
@@ -62,22 +60,36 @@ Enthält die Nachricht Suchbegriffe, bestimmen diese die Relevanz. Vorratszutate
 eine unpassende konkrete Anfrage nicht zu einem Treffer machen. Enthält die Nachricht
 keine Suchbegriffe, dienen die ausgewählten Vorratszutaten als Suchbegriffe.
 
-Leere Ergebnisse erhalten eine feste englische Antwort für einen von drei Fällen:
+### Verhalten im Chat (AC-12.1, AC-12.3, AC-12.4)
 
-- Keine Suchbegriffe: Zutaten eingeben oder Vorratszutaten auswählen.
-- Keine ausreichend relevanten Rezepte: keine passende Empfehlung gefunden.
-- Relevante Rezepte vorhanden, aber alle durch harte Filter ausgeschlossen:
-  kein Rezept erfüllt alle Filter; Einschränkungen wurden nicht gelockert.
+Das Retrieval liefert bei leerem Ergebnis einen Grund (`RetrievalOutcome`). Das Tool `search_recipes`
+gibt ihn dem Modell als festes JSON weiter:
 
-In diesen Fällen gibt es keine Rezeptkarten und keinen Modellaufruf. Der Trace enthält
-die verwendeten Suchbegriffe, die feste Antwort, leere Treffer und `geminiCalled=false`.
-Bei Treffern bedeutet der Trace-Score jetzt die Anzahl passender Suchbegriffe.
-Die Prüfung der Relevanz und aller Filter erfolgt vor dem Ergebnislimit.
+| Fall | Tool-Ergebnis | Erwartete Antwort laut System-Prompt |
+| --- | --- | --- |
+| Keine Suchbegriffe | `Error: ingredients must not be empty` | nach Zutaten fragen |
+| Kein Rezept relevant genug | `{"status":"NO_MATCH","reason":"NOT_RELEVANT"}` | weniger oder andere Zutaten vorschlagen |
+| Relevante Rezepte, aber alle durch Diät/Allergene ausgeschlossen | `{"status":"NO_MATCH","reason":"FILTERS_EXCLUDED_ALL"}` | sagen, dass die Einschränkungen alles ausschließen |
 
-Verbindliche Einschränkungen werden weiterhin über die strukturierten Filter übergeben.
-Die Ableitung von Einschränkungen aus Freitext und der noch fehlende Allergenfilter
-werden durch #13 nicht ergänzt. AC-12.5 ist für die bereits unterstützten Filter getestet;
-die Prüfung mit echten Allergendaten folgt nach deren Integration in #10.
+Ohne Treffer gibt es keine Rezeptkarten. Das Modell formuliert die Antwort, darf aber nur Rezepte aus dem
+Tool nennen. Die Filter kommen serverseitig aus dem Profil und werden nie gelockert: Es gibt keinen
+zweiten Suchversuch ohne Filter. Der Trace enthält Suchbegriffe, Filter und leere Treffer.
+
+Frühere Lösung (vor #28): feste Antworttexte ohne Modellaufruf im `ChatService`. Mit dem Harness von GÜ
+entscheidet das Modell über die Tool-Aufrufe; deshalb ist der Grund jetzt ein strukturiertes Tool-Ergebnis.
+
+### Stand der Akzeptanzkriterien US-12
+
+| AC | Umsetzung | Test |
+| --- | --- | --- |
+| 12.1 Leeres Ergebnis → keine Empfehlung | keine Karten ohne Treffer | `NoMatchChatTest`, `ChatHarnessTest` |
+| 12.2 Dokumentierte Relevanzschwelle | 60 % Suchbegriff-Abdeckung, ganze Wörter | `RetrievalServiceTest`, `RecipeSearchServiceTest` |
+| 12.3 Strukturiertes Antwortformat | `{"status":"NO_MATCH","reason":...}` + Prompt-Regel | `NoMatchChatTest`, `ChatHarnessTest` |
+| 12.4 Keine stille Lockerung | Filter vor dem Ranking, kein Suchversuch ohne Filter | `NoMatchChatTest.impossibleRequirementsGiveNoMatchAndAreNotRelaxed` |
+| 12.5 Tests: leere Suche, unmögliche Anforderungen, irrelevante Anfrage | ganzer Weg Chat → Tool → Retrieval | `NoMatchChatTest` (4 Tests) |
+
+Offen: Die Schwelle von 60 % ist eine Heuristik und wird mit dem Golden Dataset (US-17) überprüft und mit
+der hybriden Suche (US-10) neu festgelegt.
 
 ## Paket `retrieval`
 
