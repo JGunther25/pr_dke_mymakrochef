@@ -2,17 +2,12 @@ package jku.pr_dke.mymakrochef.user;
 
 import jku.pr_dke.mymakrochef.auth.AuthService;
 
-import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.client.RestClientResponseException;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.UUID;
 
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpSession;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/user")
@@ -30,79 +25,7 @@ public class UserController {
     }
 
     private UUID getUserId(HttpServletRequest request) {
-
-        HttpSession session = request.getSession(false);
-
-        if (session == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.UNAUTHORIZED);
-        }
-
-        synchronized (session) {
-
-            String accessToken = (String)
-                    session.getAttribute("accessToken");
-
-            String refreshToken = (String)
-                    session.getAttribute("refreshToken");
-
-            if (accessToken == null || refreshToken == null) {
-                throw new ResponseStatusException(
-                        HttpStatus.UNAUTHORIZED);
-            }
-
-            try {
-                return authService.getUserId(accessToken);
-
-            } catch (RestClientResponseException e) {
-
-                if (e.getStatusCode().value() != 401) {
-                    throw new ResponseStatusException(
-                            HttpStatus.BAD_GATEWAY,
-                            "Authentication service unavailable.");
-                }
-
-                try {
-                    Map<?, ?> data =
-                            authService.refreshSession(refreshToken);
-
-                    if (data == null ||
-                            data.get("access_token") == null ||
-                            data.get("refresh_token") == null) {
-
-                        session.invalidate();
-
-                        throw new ResponseStatusException(
-                                HttpStatus.UNAUTHORIZED);
-                    }
-
-                    String newAccessToken =
-                            data.get("access_token").toString();
-
-                    session.setAttribute(
-                            "accessToken", newAccessToken);
-
-                    session.setAttribute(
-                            "refreshToken", data.get("refresh_token"));
-
-                    return authService.getUserId(newAccessToken);
-
-                } catch (RestClientResponseException refreshError) {
-
-                    if (refreshError.getStatusCode().is4xxClientError()) {
-                        session.invalidate();
-
-                        throw new ResponseStatusException(
-                                HttpStatus.UNAUTHORIZED,
-                                "Session expired.");
-                    }
-
-                    throw new ResponseStatusException(
-                            HttpStatus.BAD_GATEWAY,
-                            "Authentication service unavailable.");
-                }
-            }
-        }
+        return authService.userId(request);
     }
 
     // PROFILE

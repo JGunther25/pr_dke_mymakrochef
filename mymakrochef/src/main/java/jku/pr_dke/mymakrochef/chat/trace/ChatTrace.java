@@ -2,6 +2,7 @@ package jku.pr_dke.mymakrochef.chat.trace;
 
 import jku.pr_dke.mymakrochef.ai.LlmMessage;
 import jku.pr_dke.mymakrochef.dto.RecipeHit;
+import jku.pr_dke.mymakrochef.recipe.RecipeFilters;
 
 import java.util.List;
 
@@ -14,6 +15,7 @@ public record ChatTrace(
         String timestamp,
         String message,
         List<String> pantry,
+        RecipeFilters filters,
         List<String> searchWords,
         List<RecipeHit> hits,
         boolean llmCalled,

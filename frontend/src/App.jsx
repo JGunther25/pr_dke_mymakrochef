@@ -577,9 +577,17 @@ function MainApp({onLogout}) {
                 selected: true
             }));
 
+            const toGoal = value => (value === '' ? null : Number(value));
+
             const response = await sendChatMessage(
                 userMessage,
-                [...ingredients, ...stapleItems]
+                [...ingredients, ...stapleItems],
+                {
+                    calories: toGoal(profile.calories),
+                    protein: toGoal(profile.protein),
+                    carbs: toGoal(profile.carbs),
+                    fat: toGoal(profile.fat)
+                }
             );
 
             // Brokkoli zwinkert kurz, dann erscheint die Antwort

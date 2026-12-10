@@ -3,10 +3,13 @@ package jku.pr_dke.mymakrochef.chat;
 import jku.pr_dke.mymakrochef.dto.RecipeCard;
 import jku.pr_dke.mymakrochef.dto.RecipeToolResult;
 import jku.pr_dke.mymakrochef.dto.ScoredRecipe;
+import jku.pr_dke.mymakrochef.dto.SearchResult;
+import jku.pr_dke.mymakrochef.recipe.RecipeFilters;
 import jku.pr_dke.mymakrochef.recipe.Recipe;
 import jku.pr_dke.mymakrochef.recipe.RecipeIngredient;
 import jku.pr_dke.mymakrochef.recipe.RecipeRelevance;
 import jku.pr_dke.mymakrochef.recipe.RecipeStep;
+import jku.pr_dke.mymakrochef.retrieval.RetrievalResult;
 import jku.pr_dke.mymakrochef.retrieval.RetrievalService;
 import org.springframework.stereotype.Service;
 
@@ -55,14 +58,13 @@ public class RecipeSearchService {
      * Die Punktzahl ist die Anzahl der getroffenen Suchbegriffe (für den Trace); sortiert wird nach dem
      * Score des Rerankers.
      */
-    public List<ScoredRecipe> search(Set<String> searchWords) {
-        if (searchWords == null || searchWords.isEmpty()) {
-            return List.of();
-        }
-        return retrievalService.searchTerms(searchWords, Set.of(), null, null).hits().stream()
+    public SearchResult search(Set<String> searchWords, Set<String> pantry, RecipeFilters filters) {
+        RetrievalResult result = retrievalService.searchTerms(searchWords, pantry, filters, null);
+        List<ScoredRecipe> hits = result.hits().stream()
                 .limit(MAX_RECIPES)
                 .map(hit -> new ScoredRecipe(hit.recipe(), hit.matchedTerms()))
                 .toList();
+        return new SearchResult(hits, result.outcome());
     }
 
     /**

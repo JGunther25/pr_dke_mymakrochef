@@ -4,8 +4,8 @@ Petra (`petrahudkova`) ist für folgende GitHub-Issues zuständig:
 
 | Issue | Aufgabe | Stand in diesem Branch |
 | --- | --- | --- |
-| #10 / US-09 | Harte Filter | Nährwertgrenzen, Ernährungsform und Zeitlimit implementiert; Allergene offen |
-| #11 / US-10 | Hybride Suche | Offen; benötigt Embeddings und Indizes aus #6 |
+| #10 / US-09 | Harte Filter | Nährwertgrenzen, Ernährungsform, Zeitlimit und Allergene implementiert; Filter aus dem Profil vorbereitet, Anbindung an den Chat offen |
+| #11 / US-10 | Hybride Suche | Offen; in Supabase gibt es bereits `search_tsv` (GIN-Index) und Embeddings (HNSW-Index) |
 | #12 / US-11 | Reranking | Gesamtscore aus Anfrage, Vorrat und Budget umgesetzt; Budget wird vom Chat noch nicht übergeben |
 | #13 / US-12 | Keine passenden Treffer | Mindestabdeckung, feste Antworten und Tests für leere bzw. ausgeschlossene Treffer umgesetzt |
 
@@ -184,27 +184,68 @@ Modellaufruf verwendet. Einschränkungen werden nicht gelockert.
 Die Filter werden aktuell nur als strukturierte API-Felder ausgewertet. Eine Ableitung
 aus Freitext und die Eingabe im Frontend sind noch nicht angebunden.
 
+## Allergene (AC-09.1, AC-09.7)
+
+Die Allergene hängen an den **Zutaten**, nicht an den Rezepten (Kerstins Import, #27):
+`rezeptplaner.ingredient_allergen` (Zutat, Allergen, Quelle `llm` oder `manual`) und
+`rezeptplaner.ingredient.allergens_checked_at` (wann die Zutat geprüft wurde). Die Codes der
+14 EU-Allergene stehen in `rezeptplaner.allergen` und sind dieselben wie im Frontend.
+
+Filter: `RecipeFilters.allergens` enthält Codes wie `"peanuts"`. Unbekannte Codes ergeben HTTP 400,
+damit ein Tippfehler nicht still dazu führt, dass ein Allergen nicht geprüft wird.
+
+**Regel (AC-09.7):** Ein Rezept wird ausgeschlossen, wenn mindestens eine seiner Zutaten
+
+1. eines der ausgeschlossenen Allergene hat **oder**
+2. noch nicht auf Allergene geprüft ist (`allergens_checked_at is null`).
+
+"Kein Eintrag in `ingredient_allergen`" gilt also nur bei geprüften Zutaten als allergenfrei.
+Die Abfrage steht in `JdbcAllergenData` (SQL, weil die JPA-Entities die Allergene nicht abbilden).
+Der `RetrievalService` fragt sie einmal pro Suche ab, nur wenn es relevante Rezepte und Allergenfilter
+gibt, und wendet sie wie alle harten Filter **vor** Reranking und Limit an (AC-09.5, AC-11.4).
+Schließen die Allergene alle relevanten Rezepte aus, lautet das Ergebnis `FILTERS_EXCLUDED_ALL`
+(AC-09.6, AC-12.1).
+
+Datenstand am 9.12.2026 (Supabase, nur lesend geprüft): alle 2.612 Zutaten sind geprüft
+(861 Zuordnungen aus der LLM-Übereinstimmung, 325 manuell). Ausgeschlossene Rezepte von 2.000
+pro Allergen: milk 1.260, gluten 1.095, eggs 566, celery 379, sulphites 308, mustard 271,
+soy 230, tree_nuts 190, fish 185, crustaceans 94, sesame 66, peanuts 57, molluscs 23, lupin 0.
+Stichprobe: `butter` → milk, `soy sauce` → gluten + soy, `worcestershire sauce` → fish,
+`white wine` → sulphites, `rice` und `water` ohne Allergen.
+
+Grenzen: Die Zuordnung beruht auf Zutatennamen; was ein Produkt tatsächlich enthält, kann abweichen.
+Die App darf deshalb keine Garantie für Allergiker geben (Hinweis im UI).
+
+## Filter aus dem Nutzerprofil
+
+`ProfileFilters.forUser(userId)` baut die harten Filter aus Luisas Tabellen (#29):
+
+- `user_profile.diet`: `none` → kein Filter, `vegetarian`/`vegan` → `Diet`. Ein unbekannter Wert ist ein Fehler.
+- `user_allergen` → Allergen-Codes.
+- Kalorien und Makros im Profil sind **Tagesziele**, keine Grenze pro Rezept. Sie werden nicht als Filter
+  übernommen, sondern gehören als Restbudget ins Reranking (US-11).
+
+Noch nicht angebunden: Der Chat kennt die User-ID nicht, und das Tool `search_recipes` übergibt keine
+Filter. Vorschlag: Der Harness ermittelt die Filter serverseitig aus dem Profil und gibt sie an die Suche,
+damit das Modell harte Filter nicht weglassen kann (Absprache mit Luisa und GÜ).
+
+## Stand der Akzeptanzkriterien US-09
+
+| AC | Umsetzung | Test |
+| --- | --- | --- |
+| 09.1 Allergene nie im Ergebnis | `JdbcAllergenData`, `RetrievalService` | `AllergenFilterTest` |
+| 09.2 Vegetarisch/vegan | `RecipeHardFilter` (Tag + Zutatenprüfung) | `RecipeHardFilterTest` |
+| 09.3 Kalorien/Makros | `RecipeFilters.Range`; Basis pro Portion (mit Kerstin zu bestätigen) | `RecipeHardFilterTest` |
+| 09.4 Zubereitungszeit | `RecipeHardFilter` | `RecipeHardFilterTest` |
+| 09.5 Alle Filter zusammen, ohne Lockerung | `RetrievalService` vor dem Reranking | `AllergenFilterTest`, `RetrievalServiceTest` |
+| 09.6 Kein Treffer → leere Menge | `RetrievalOutcome.FILTERS_EXCLUDED_ALL` | `AllergenFilterTest`, `RecipeHardFilterTest` |
+| 09.7 Unsichere Daten konservativ | Regel oben (`allergens_checked_at is null` → ausgeschlossen) | `AllergenFilterTest` (SQL-Text), Datenprüfung oben |
+
+Offen für den Abschluss von #10: Anbindung an den Chat (siehe oben) und Bestätigung der Nährwertbasis.
+
 ## Offene Abhängigkeiten
 
-Die Änderungen zu #10 bleiben vorerst getrennt von `main`. Issue #10 ist noch nicht vollständig
-umgesetzt und soll durch einen späteren Pull Request nicht automatisch geschlossen werden.
-
-Vor der Implementierung von AC-09.1 muss mit Kerstin der Datenvertrag geklärt werden:
-
-- Welche stabilen Bezeichner werden für die Allergene verwendet?
-- Werden Allergene an Zutaten oder direkt an Rezepten gespeichert, und über welche
-  Tabellen bzw. Felder sind sie abrufbar?
-- Wie unterscheiden wir geprüfte Rezepte ohne erkannte Allergene von Rezepten mit
-  noch unbekannter oder unvollständiger Allergenkennzeichnung?
-- Welche Beispieldaten stehen für positive, ausgeschlossene und unbekannte Fälle bereit?
-
-Bis zur Klärung wird keine Allergenstruktur vorausgesetzt. Ein fehlender Allergeneintrag
-darf später nicht automatisch als allergenfrei gelten. Mit #27 gibt es inzwischen
-`rezeptplaner.ingredient_allergen` und `ingredient.allergens_checked_at`; der Allergenfilter
-baut darauf auf.
-
-- #5 / US-04 (Kerstin): normalisierte Allergendaten. Das aktuelle Datenmodell hat
-  keine Allergenkennzeichnung; AC-09.1 ist deshalb noch nicht umgesetzt.
+- #5 / US-04 (Kerstin): normalisierte Allergendaten. Mit #27 vorhanden, siehe "Allergene".
 - #6 / US-05 (Kerstin): Embeddings, pgvector und Volltextindex für #11.
 - #7 / US-06 (Luisa): Profil und Vorrat als Quelle für strukturierte Filter.
 - #8 / US-07 (Luisa): Suchoberfläche und Anbindung an den API-Vertrag.
@@ -218,7 +259,7 @@ die Datenbanksuche folgt mit #11; die verbindlichen Filter müssen dort erhalten
 Im Backend-Verzeichnis:
 
 ```sh
-./mvnw -Dtest='RecipeHardFilterTest,RecipeRelevanceTest,RecipeRerankerTest,RetrievalServiceTest,RecipeSearchServiceTest' test
+./mvnw -Dtest='RecipeHardFilterTest,RecipeRelevanceTest,RecipeRerankerTest,RetrievalServiceTest,RecipeSearchServiceTest,AllergenFilterTest,ProfileFiltersTest' test
 ```
 
 Die Tests benötigen weder Datenbank noch Gemini.
@@ -228,6 +269,9 @@ Die Tests benötigen weder Datenbank noch Gemini.
 - `RecipeRelevanceTest`: 60-%-Grenze, ganze Wörter, Plurale, mehrfach vorkommende Zutaten.
 - `RecipeRerankerTest`: Formel mit nachgerechneten Werten, weggelassene Teilnoten, Budget,
   Salz/Pfeffer/Wasser, Reihenfolge.
+- `AllergenFilterTest`: Allergene ausgeschlossen, Kombination mit Diät und Zeit, leeres Ergebnis mit
+  Grund, keine Abfrage ohne Allergenfilter, Validierung der Codes, SQL-Aufruf.
+- `ProfileFiltersTest`: Diät und Allergene aus dem Profil, Tagesziele sind keine Grenzen.
 - `RetrievalServiceTest`: alle vier Outcomes, Reihenfolge, Limit, Score und Begründung,
   Vorrats-Fallback, Einfluss von Vorrat und Budget; `searchTerms` mit Wortgruppen.
 - `RecipeSearchServiceTest`: das Tool `search_recipes` nutzt die Retrieval-Regeln

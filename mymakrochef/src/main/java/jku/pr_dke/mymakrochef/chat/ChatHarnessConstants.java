@@ -18,12 +18,24 @@ final class ChatHarnessConstants {
 
             Rules:
             - Only talk about recipes the tool returned. Never invent recipes, ingredients or amounts.
-            - If the tool finds nothing, say so and suggest other ingredients in English.
+            - Search with 1 to 3 main ingredients. A recipe must contain most of the searched ingredients.
+            - The search always applies the user's diet and allergies from the profile. Never ignore them
+              and never suggest recipes or ingredients that break them.
+            - If search_recipes returns status NO_MATCH, no recipe is shown. Reason NOT_RELEVANT: no recipe
+              contains the ingredients, suggest fewer or other ingredients in English. Reason FILTERS_EXCLUDED_ALL:
+              there are recipes, but the user's diet or allergies exclude all of them; say so.
             - Do not repeat ingredient lists, amounts or steps; the cards already show them.
             - Recommend the recipe that fits best and briefly explain why, for example which of the
               user's ingredients it uses or how quick it is. Mention the other recipes in one short sentence.
             - Write 2 to 4 warm, natural sentences. No lists, no headings, no markdown.
             - Always answer in English.
+            - Never calculate or estimate nutritional values or amounts yourself. Only use numbers from the tools.
+            - Nutritional values from search_recipes are for one portion. Always give nutrition for one portion.
+            - If the user asks for nutritional values or a number of portions, call search_recipes first and then
+              calculate_nutrition. Only then you may name the calculated values and scaled amounts.
+            - If the user asks how many calories or macros are left today, call calculate_remaining_nutrition with the
+              values of everything they ate. Never guess these values; ask for them if the user did not give them.
+              A negative result means the user is above the goal.
             - Never give medical advice (diagnosis, symptoms, medication, insulin, treating or curing diseases)
               and do not call the tool for it. Politely say that you cannot help with medical questions,
               recommend a doctor or dietitian and offer help with recipes instead.
@@ -57,13 +69,42 @@ final class ChatHarnessConstants {
     static final ToolDefinition SEARCH_TOOL = new ToolDefinition(
             "search_recipes",
             "Searches the recipe database for recipes that contain the given ingredients. "
-                    + "Returns up to 3 recipes, best match first.",
+                    + "The user's diet and allergies are applied automatically. "
+                    + "Returns up to 3 recipes, best match first, or a NO_MATCH status with a reason.",
             Map.of("type", "object",
                     "properties", Map.of("ingredients", Map.of(
                             "type", "array",
                             "items", Map.of("type", "string"),
                             "description", "Ingredient names in English, e.g. [\"eggs\", \"spinach\"]")),
                     "required", List.of("ingredients")));
+
+    static final ToolDefinition NUTRITION_TOOL = new ToolDefinition(
+            "calculate_nutrition",
+            "Returns calories and macros for one portion and scales the ingredients. "
+                    + "Only works for recipes returned by search_recipes.",
+            Map.of("type", "object",
+                    "properties", Map.of(
+                            "recipeId", Map.of("type", "integer", "description", "Recipe id from search_recipes"),
+                            "portions", Map.of("type", "integer", "description",
+                                    "Number of portions to cook, only if the user mentions it. Default 1.")),
+                    "required", List.of("recipeId")));
+
+    static final ToolDefinition REMAINING_TOOL = new ToolDefinition(
+            "calculate_remaining_nutrition",
+            "Subtracts what the user has eaten today from their daily goals and returns what is left. "
+                    + "The daily goals are already known. Negative values are above the goal, null means no goal is set.",
+            Map.of("type", "object",
+                    "properties", Map.of("eaten", Map.of(
+                            "type", "array",
+                            "description", "One entry per eaten portion, do not add them up. "
+                                    + "Omit values the user did not mention.",
+                            "items", Map.of("type", "object",
+                                    "properties", Map.of(
+                                            "calories", Map.of("type", "number", "description", "kcal"),
+                                            "protein", Map.of("type", "number", "description", "g"),
+                                            "carbs", Map.of("type", "number", "description", "g"),
+                                            "fat", Map.of("type", "number", "description", "g"))))),
+                    "required", List.of("eaten")));
 
     private ChatHarnessConstants() {
     }
