@@ -181,8 +181,8 @@ selbst (früherer API-Vertrag).
 Alle Filter und einzelne Grenzen sind optional. Bestehende Anfragen ohne `filters`
 funktionieren weiter. Grenzen sind inklusive und werden mit UND kombiniert.
 Nährwerte werden direkt mit den gespeicherten Werten verglichen: Kalorien in kcal,
-Makronährstoffe in g. Die Bezugsgröße pro Portion muss im Rahmen der Datenqualität
-bestätigt werden; der Filter rechnet sie nicht um.
+Makronährstoffe in g. Die Werte gelten pro Portion (von Kerstin für den Import bestätigt);
+der Filter rechnet sie nicht um.
 
 `diet` erlaubt `VEGETARIAN` oder `VEGAN`. Die Prüfung verwendet vorhandene
 Food.com-Tags: `vegan` erfüllt beide Anforderungen, `vegetarian` nur die vegetarische.
@@ -262,14 +262,14 @@ auf und gibt die Filter an das Tool `search_recipes` weiter (siehe "Anbindung an
 | --- | --- | --- |
 | 09.1 Allergene nie im Ergebnis | `JdbcAllergenData`, `RetrievalService` | `AllergenFilterTest` |
 | 09.2 Vegetarisch/vegan | `RecipeHardFilter` (Tag + Zutatenprüfung) | `RecipeHardFilterTest` |
-| 09.3 Kalorien/Makros | `RecipeFilters.Range`; Basis pro Portion (mit Kerstin zu bestätigen) | `RecipeHardFilterTest` |
+| 09.3 Kalorien/Makros | `RecipeFilters.Range`; Basis pro Portion (von Kerstin bestätigt, 10.12.2026) | `RecipeHardFilterTest` |
 | 09.4 Zubereitungszeit | `RecipeHardFilter` | `RecipeHardFilterTest` |
 | 09.5 Alle Filter zusammen, ohne Lockerung | `RetrievalService` vor dem Reranking | `AllergenFilterTest`, `RetrievalServiceTest` |
 | 09.6 Kein Treffer → leere Menge | `RetrievalOutcome.FILTERS_EXCLUDED_ALL` | `AllergenFilterTest`, `RecipeHardFilterTest` |
 | 09.7 Unsichere Daten konservativ | Regel oben (`allergens_checked_at is null` → ausgeschlossen) | `AllergenFilterTest` (SQL-Text), Datenprüfung oben |
 
-Offen für den Abschluss von #10: Bestätigung der Nährwertbasis (AC-09.3, Kerstin) und ein Trace
-eines echten Chat-Laufs mit Profilfiltern (`traces/chat.jsonl` enthält noch keinen Lauf mit `filters`).
+Offen für den Abschluss von #10: ein Trace eines echten Chat-Laufs mit Profilfiltern
+(`traces/chat.jsonl` enthält noch keinen Lauf mit `filters`).
 
 ## Offene Abhängigkeiten
 
