@@ -23,16 +23,17 @@ Wortgruppe). Das Tool liefert weiterhin höchstens 3 Rezepte; die Punktzahl im T
 Anzahl getroffener Suchbegriffe. Die eigene Wortsuche des `RecipeSearchService` (Teilwort-Treffer
 ab einer passenden Zutat) entfällt.
 
-Noch nicht angebunden, weil dafür Harness und Chat-Request geändert werden müssen
-(Absprache mit GÜ und Luisa):
+Seit #32 (GÜ) ist die Suche vollständig an den Chat angebunden:
 
-- Filter und Restbudget: `ChatRequest` enthält keine Filter; das Tool übergibt `null`.
-  Geplant ist, sie serverseitig aus dem Nutzerprofil zu bestimmen, damit das Modell harte Filter
-  nicht weglassen kann.
-- Vorrat für das Reranking: Das Tool übergibt noch keinen Vorrat, die Vorratsnote entfällt.
-- Grund bei leerem Ergebnis (`RetrievalOutcome`): Das Modell bekommt weiterhin
-  "No recipes found for ...". Die festen US-12-Antworten des früheren `ChatService` gibt es im
-  Harness nicht mehr; der Harness lässt das Modell die Antwort formulieren.
+- Filter: `ChatController` ermittelt die User-ID über `AuthService.userIdOrNull(...)` aus der
+  serverseitigen Session. Der `ChatHarness` baut daraus mit `ProfileFilters.forUser(...)` Diät und
+  Allergene und gibt sie an `RecipeSearchService.search(words, pantry, filters)` weiter. Das Modell
+  kann die harten Filter deshalb nicht weglassen. Ohne Anmeldung gibt es keine Profilfilter.
+- Vorrat: Der Vorrat aus dem `ChatRequest` geht in die Vorratsnote des Rerankings ein.
+- Grund bei leerem Ergebnis: Das Tool liefert `{"status":"NO_MATCH","reason":"<RetrievalOutcome>"}`;
+  der System-Prompt beschreibt, wie das Modell je Grund antwortet (AC-12.3). Die Filter stehen im Trace.
+
+Restbudget und Begründung (US-11) sind ebenfalls angebunden, siehe "Reranking im Chat".
 
 ## Keine passenden Treffer (#13 / US-12)
 
@@ -125,8 +126,35 @@ Offene Punkte:
   Rezept fast ganz aus dem Vorrat kochbar ist.
 - Eiweiß wird wie die anderen Werte behandelt; eine Überschreitung senkt die Note, obwohl
   mehr Eiweiß oft unproblematisch ist.
-- Der Chat übergibt noch kein Budget, weil Profil und Tagesbudget nicht an `/api/chat`
-  geschickt werden. Bis dahin zählen nur Anfrage und Vorrat.
+
+### Reranking im Chat
+
+- **Vorrat (AC-11.2):** Die angehakten Vorratszutaten aus dem `ChatRequest` gehen an die Suche.
+- **Restbudget (AC-11.3):** Ruft das Modell `calculate_remaining_nutrition` auf, merkt sich der Harness das
+  berechnete Restbudget (`UserContext.remaining`). Jede folgende `search_recipes`-Suche in derselben Anfrage
+  gibt es als `MacroBudget` an den Reranker. Das Budget kommt also aus der Rechnung des Servers
+  (Tagesziele aus dem Request minus Gegessenes), nicht als Zahl vom Modell. Ohne diesen Aufruf gibt es
+  kein Budget, die Teilnote fällt weg. Das Budget ist weich: Es ändert nur die Reihenfolge und schließt
+  nichts aus; ein negativer Restwert (Ziel schon überschritten) ergibt für diesen Wert die Note 0.
+- **Score und Begründung (AC-11.6):** Jedes Rezept im Tool-Ergebnis hat `score` (0 bis 1, auf 2 Stellen
+  gerundet) und `reason`. Der System-Prompt sagt dem Modell, die Begründung für die Empfehlung zu nutzen.
+  Im Trace stehen pro Treffer `score` (getroffene Suchbegriffe), `rank` (Gesamtscore) und `reason`.
+
+Warum das Restbudget nicht vom Modell als Tool-Argument kommt: Das Modell könnte sich Zahlen ausdenken.
+So rechnet der Server, und das Modell entscheidet nur, ob das Budget für die Frage eine Rolle spielt.
+Alternative wäre, immer das ganze Tagesziel als Budget zu nehmen; das passt aber für ein einzelnes
+Rezept fast immer und würde die Reihenfolge kaum ändern.
+
+### Stand der Akzeptanzkriterien US-11
+
+| AC | Umsetzung | Test |
+| --- | --- | --- |
+| 11.1 Dokumentierter Endscore | `RecipeReranker`, Formel oben | `RecipeRerankerTest` |
+| 11.2 Vorratsabdeckung | Vorrat aus dem Chat-Request → Reranker | `RecipeRerankerTest`, `ChatHarnessTest` |
+| 11.3 Rest-Makrobudget | `calculate_remaining_nutrition` → `UserContext.remaining` → `MacroBudget` | `RecipeSearchServiceTest.remainingBudgetChangesTheOrderButExcludesNothing`, `ChatHarnessTest.searchAfterRemainingToolIsRankedByTheRemainingBudget` |
+| 11.4 Filter nie überstimmt | Reranking erst nach den Filtern | `RetrievalServiceTest`, `AllergenFilterTest` |
+| 11.5 Top 3 bis 5 | Retrieval 5, Tool 3 | `RecipeSearchServiceTest` |
+| 11.6 ID, Score, Begründung | `RecipeToolResult.score/reason`, Trace `RecipeHit.rank/reason` | `RecipeSearchServiceTest.toolResultContainsScoreAndReason`, `ChatHarnessTest` |
 
 ## Strukturierte Filter
 
@@ -153,8 +181,8 @@ selbst (früherer API-Vertrag).
 Alle Filter und einzelne Grenzen sind optional. Bestehende Anfragen ohne `filters`
 funktionieren weiter. Grenzen sind inklusive und werden mit UND kombiniert.
 Nährwerte werden direkt mit den gespeicherten Werten verglichen: Kalorien in kcal,
-Makronährstoffe in g. Die Bezugsgröße pro Portion muss im Rahmen der Datenqualität
-bestätigt werden; der Filter rechnet sie nicht um.
+Makronährstoffe in g. Die Werte gelten pro Portion (von Kerstin für den Import bestätigt);
+der Filter rechnet sie nicht um.
 
 `diet` erlaubt `VEGETARIAN` oder `VEGAN`. Die Prüfung verwendet vorhandene
 Food.com-Tags: `vegan` erfüllt beide Anforderungen, `vegetarian` nur die vegetarische.
@@ -225,9 +253,8 @@ Die App darf deshalb keine Garantie für Allergiker geben (Hinweis im UI).
 - Kalorien und Makros im Profil sind **Tagesziele**, keine Grenze pro Rezept. Sie werden nicht als Filter
   übernommen, sondern gehören als Restbudget ins Reranking (US-11).
 
-Noch nicht angebunden: Der Chat kennt die User-ID nicht, und das Tool `search_recipes` übergibt keine
-Filter. Vorschlag: Der Harness ermittelt die Filter serverseitig aus dem Profil und gibt sie an die Suche,
-damit das Modell harte Filter nicht weglassen kann (Absprache mit Luisa und GÜ).
+Angebunden seit #32: Der `ChatHarness` ruft `ProfileFilters.forUser(...)` mit der User-ID aus der Session
+auf und gibt die Filter an das Tool `search_recipes` weiter (siehe "Anbindung an den Harness").
 
 ## Stand der Akzeptanzkriterien US-09
 
@@ -235,13 +262,14 @@ damit das Modell harte Filter nicht weglassen kann (Absprache mit Luisa und GÜ)
 | --- | --- | --- |
 | 09.1 Allergene nie im Ergebnis | `JdbcAllergenData`, `RetrievalService` | `AllergenFilterTest` |
 | 09.2 Vegetarisch/vegan | `RecipeHardFilter` (Tag + Zutatenprüfung) | `RecipeHardFilterTest` |
-| 09.3 Kalorien/Makros | `RecipeFilters.Range`; Basis pro Portion (mit Kerstin zu bestätigen) | `RecipeHardFilterTest` |
+| 09.3 Kalorien/Makros | `RecipeFilters.Range`; Basis pro Portion (von Kerstin bestätigt, 10.12.2026) | `RecipeHardFilterTest` |
 | 09.4 Zubereitungszeit | `RecipeHardFilter` | `RecipeHardFilterTest` |
 | 09.5 Alle Filter zusammen, ohne Lockerung | `RetrievalService` vor dem Reranking | `AllergenFilterTest`, `RetrievalServiceTest` |
 | 09.6 Kein Treffer → leere Menge | `RetrievalOutcome.FILTERS_EXCLUDED_ALL` | `AllergenFilterTest`, `RecipeHardFilterTest` |
 | 09.7 Unsichere Daten konservativ | Regel oben (`allergens_checked_at is null` → ausgeschlossen) | `AllergenFilterTest` (SQL-Text), Datenprüfung oben |
 
-Offen für den Abschluss von #10: Anbindung an den Chat (siehe oben) und Bestätigung der Nährwertbasis.
+Offen für den Abschluss von #10: ein Trace eines echten Chat-Laufs mit Profilfiltern
+(`traces/chat.jsonl` enthält noch keinen Lauf mit `filters`).
 
 ## Offene Abhängigkeiten
 

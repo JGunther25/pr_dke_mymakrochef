@@ -102,7 +102,7 @@ public class ChatHarness {
         LoopResult loop = runLoop(context, searchWords, found, new UserContext(pantryWords, filters, request.goals()));
 
         List<RecipeHit> hits = found.values().stream()
-                .map(hit -> new RecipeHit(hit.recipe().getId(), hit.recipe().getName(), hit.score()))
+                .map(hit -> new RecipeHit(hit.recipe().getId(), hit.recipe().getName(), hit.score(), hit.rank(), hit.reason()))
                 .toList();
         // searchMillis bleibt 0: die Suche läuft jetzt innerhalb der Schleife und zählt zu llmMillis
         traceWriter.write(new ChatTrace(timestamp, message, new ArrayList<>(pantryWords), filters,
@@ -222,7 +222,7 @@ public class ChatHarness {
             return runNutritionTool(call, found);
         }
         if (REMAINING_TOOL.name().equals(call.name())) {
-            return runRemainingTool(call, user.goals());
+            return runRemainingTool(call, user);
         }
         if (!SEARCH_TOOL.name().equals(call.name())) {
             return "Error: unknown tool " + call.name();
@@ -239,7 +239,7 @@ public class ChatHarness {
         }
         searchWords.addAll(words);
 
-        SearchResult result = recipeSearch.search(words, user.pantry(), user.filters());
+        SearchResult result = recipeSearch.search(words, user.pantry(), user.filters(), user.remaining().get());
         List<ScoredRecipe> hits = result.hits();
         hits.forEach(hit -> found.putIfAbsent(hit.recipe().getId(), hit));
         if (hits.isEmpty()) {
@@ -247,7 +247,7 @@ public class ChatHarness {
         }
         // Das Modell bekommt die Rezepte als JSON-Liste, z. B. [{"id":1,"name":"Egg Salad","calories":300.0,...}]
         List<RecipeToolResult> results = hits.stream()
-                .map(hit -> recipeSearch.toToolResult(hit.recipe()))
+                .map(recipeSearch::toToolResult)
                 .toList();
         return JSON.writeValueAsString(results);
     }
@@ -264,7 +264,8 @@ public class ChatHarness {
         return JSON.writeValueAsString(nutritionService.calculate(found.get(args.recipeId()).recipe(), portions));
     }
 
-    private String runRemainingTool(ToolCall call, Nutrition goals) {
+    private String runRemainingTool(ToolCall call, UserContext user) {
+        Nutrition goals = user.goals();
         if (goals == null || goals.equals(new Nutrition(null, null, null, null))) {
             return "Error: no daily goals set, ask the user to enter them in the profile";
         }
@@ -276,6 +277,8 @@ public class ChatHarness {
         for (Nutrition portion : args.eaten()) {
             remaining = nutritionService.remaining(remaining, portion);
         }
+        // Für die nächste Suche merken: search_recipes reiht dann nach dem Restbudget (AC-11.3)
+        user.remaining().set(remaining);
         return JSON.writeValueAsString(remaining);
     }
 

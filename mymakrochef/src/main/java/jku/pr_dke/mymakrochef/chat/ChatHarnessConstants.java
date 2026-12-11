@@ -36,6 +36,9 @@ final class ChatHarnessConstants {
             - If the user asks how many calories or macros are left today, call calculate_remaining_nutrition with the
               values of everything they ate. Never guess these values; ask for them if the user did not give them.
               A negative result means the user is above the goal.
+            - If the user wants recipes that fit what is left of their daily goals, call
+              calculate_remaining_nutrition first and then search_recipes; the search then ranks by the remaining
+              budget automatically. Each recipe has a score (0 to 1) and a reason; use the reason to explain your choice.
             - Never give medical advice (diagnosis, symptoms, medication, insulin, treating or curing diseases)
               and do not call the tool for it. Politely say that you cannot help with medical questions,
               recommend a doctor or dietitian and offer help with recipes instead.
@@ -70,7 +73,10 @@ final class ChatHarnessConstants {
             "search_recipes",
             "Searches the recipe database for recipes that contain the given ingredients. "
                     + "The user's diet and allergies are applied automatically. "
-                    + "Returns up to 3 recipes, best match first, or a NO_MATCH status with a reason.",
+                    + "Recipes are ranked by search terms, ingredients at home and, after "
+                    + "calculate_remaining_nutrition, by the remaining daily budget. "
+                    + "Returns up to 3 recipes, best match first, each with score and reason, "
+                    + "or a NO_MATCH status with a reason.",
             Map.of("type", "object",
                     "properties", Map.of("ingredients", Map.of(
                             "type", "array",

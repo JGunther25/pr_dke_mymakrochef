@@ -4,11 +4,13 @@ import jku.pr_dke.mymakrochef.dto.RecipeCard;
 import jku.pr_dke.mymakrochef.dto.RecipeToolResult;
 import jku.pr_dke.mymakrochef.dto.ScoredRecipe;
 import jku.pr_dke.mymakrochef.dto.SearchResult;
+import jku.pr_dke.mymakrochef.nutrition.Nutrition;
 import jku.pr_dke.mymakrochef.recipe.RecipeFilters;
 import jku.pr_dke.mymakrochef.recipe.Recipe;
 import jku.pr_dke.mymakrochef.recipe.RecipeIngredient;
 import jku.pr_dke.mymakrochef.recipe.RecipeRelevance;
 import jku.pr_dke.mymakrochef.recipe.RecipeStep;
+import jku.pr_dke.mymakrochef.retrieval.MacroBudget;
 import jku.pr_dke.mymakrochef.retrieval.RetrievalResult;
 import jku.pr_dke.mymakrochef.retrieval.RetrievalService;
 import org.springframework.stereotype.Service;
@@ -52,19 +54,35 @@ public class RecipeSearchService {
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
+    /** Suche ohne Restbudget. */
+    public SearchResult search(Set<String> searchWords, Set<String> pantry, RecipeFilters filters) {
+        return search(searchWords, pantry, filters, null);
+    }
+
     /**
      * Sucht Rezepte zu den Zutaten, die das Modell übergibt, und liefert die besten, bester zuerst.
      * Rezepte unter der Mindestabdeckung der Suchbegriffe kommen nicht in das Ergebnis.
-     * Die Punktzahl ist die Anzahl der getroffenen Suchbegriffe (für den Trace); sortiert wird nach dem
-     * Score des Rerankers.
+     * Sortiert wird nach dem Score des Rerankers; jeder Treffer trägt Score und Begründung (AC-11.6).
+     *
+     * @param remaining Restbudget des Tages oder {@code null}; beeinflusst nur die Reihenfolge (AC-11.3)
      */
-    public SearchResult search(Set<String> searchWords, Set<String> pantry, RecipeFilters filters) {
-        RetrievalResult result = retrievalService.searchTerms(searchWords, pantry, filters, null);
+    public SearchResult search(Set<String> searchWords, Set<String> pantry, RecipeFilters filters,
+                               Nutrition remaining) {
+        RetrievalResult result = retrievalService.searchTerms(searchWords, pantry, filters, toBudget(remaining));
         List<ScoredRecipe> hits = result.hits().stream()
                 .limit(MAX_RECIPES)
-                .map(hit -> new ScoredRecipe(hit.recipe(), hit.matchedTerms()))
+                .map(hit -> new ScoredRecipe(hit.recipe(), hit.matchedTerms(), hit.score(), hit.reason()))
                 .toList();
         return new SearchResult(hits, result.outcome());
+    }
+
+    /** Restbudget als {@link MacroBudget}; ohne einen einzigen Wert gibt es kein Budget. */
+    static MacroBudget toBudget(Nutrition remaining) {
+        if (remaining == null || (remaining.calories() == null && remaining.protein() == null
+                && remaining.carbs() == null && remaining.fat() == null)) {
+            return null;
+        }
+        return new MacroBudget(remaining.calories(), remaining.protein(), remaining.carbs(), remaining.fat());
     }
 
     /**
@@ -72,11 +90,19 @@ public class RecipeSearchService {
      * muss nur diese Methode angepasst werden.
      */
     public RecipeToolResult toToolResult(Recipe recipe) {
+        return toToolResult(new ScoredRecipe(recipe, 0));
+    }
+
+    /** Wie {@link #toToolResult(Recipe)}, zusätzlich mit Score (auf 2 Stellen gerundet) und Begründung. */
+    public RecipeToolResult toToolResult(ScoredRecipe hit) {
+        Recipe recipe = hit.recipe();
         List<String> ingredients = recipe.getIngredients().stream()
                 .map(RecipeIngredient::getRawText)
                 .toList();
+        Double score = hit.reason() == null ? null : Math.round(hit.rank() * 100) / 100.0;
         return new RecipeToolResult(recipe.getId(), recipe.getName(), recipe.getMinutes(),
-                recipe.getCalories(), recipe.getProtein(), recipe.getCarbs(), recipe.getFat(), ingredients);
+                recipe.getCalories(), recipe.getProtein(), recipe.getCarbs(), recipe.getFat(), ingredients,
+                score, hit.reason());
     }
 
     /** Baut die Karte fürs Frontend; fehlende Zutaten sind die, die im angehakten Vorrat nicht vorkommen. */

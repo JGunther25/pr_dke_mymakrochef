@@ -9,7 +9,9 @@ import jku.pr_dke.mymakrochef.dto.ChatRequest;
 import jku.pr_dke.mymakrochef.dto.ChatResponse;
 import jku.pr_dke.mymakrochef.dto.PantryItem;
 import jku.pr_dke.mymakrochef.dto.RecipeCard;
+import jku.pr_dke.mymakrochef.dto.RecipeToolResult;
 import jku.pr_dke.mymakrochef.dto.ScoredRecipe;
+import jku.pr_dke.mymakrochef.nutrition.Nutrition;
 import jku.pr_dke.mymakrochef.nutrition.NutritionService;
 import jku.pr_dke.mymakrochef.recipe.Ingredient;
 import jku.pr_dke.mymakrochef.recipe.Recipe;
@@ -98,6 +100,44 @@ class RecipeSearchServiceTest {
     }
 
     @Test
+    void remainingBudgetChangesTheOrderButExcludesNothing() {
+        // AC-11.3: gleiche Anfrage- und Vorratsnote, nur das Budget entscheidet
+        Recipe heavy = withCalories(recipe(1, "rice"), 900.0);
+        Recipe light = withCalories(recipe(2, "rice"), 400.0);
+        when(repository.findAllWithIngredients()).thenReturn(List.of(heavy, light));
+
+        List<ScoredRecipe> withoutBudget = search.search(Set.of("rice"), Set.of(), null, null).hits();
+        List<ScoredRecipe> withBudget = search.search(Set.of("rice"), Set.of(), null,
+                new Nutrition(500.0, null, null, null)).hits();
+
+        assertThat(withoutBudget).extracting(hit -> hit.recipe().getId()).containsExactly(1L, 2L);
+        assertThat(withBudget).extracting(hit -> hit.recipe().getId()).containsExactly(2L, 1L);
+        assertThat(withBudget.get(0).reason()).contains("fits your remaining budget");
+        assertThat(withBudget.get(1).reason()).contains("exceeds your remaining calories");
+        assertThat(withBudget.get(0).rank()).isGreaterThan(withBudget.get(1).rank());
+    }
+
+    @Test
+    void remainingWithoutAnyValueIsNoBudget() {
+        assertThat(RecipeSearchService.toBudget(null)).isNull();
+        assertThat(RecipeSearchService.toBudget(new Nutrition(null, null, null, null))).isNull();
+        assertThat(RecipeSearchService.toBudget(new Nutrition(-50.0, null, null, null)).calories()).isEqualTo(-50.0);
+    }
+
+    @Test
+    void toolResultContainsScoreAndReason() {
+        // AC-11.6: ID, Score und kurze Begründung pro Treffer
+        when(repository.findAllWithIngredients()).thenReturn(List.of(recipe(1, "eggs", "spinach")));
+
+        ScoredRecipe hit = search.search(Set.of("eggs"), Set.of("eggs"), null).hits().getFirst();
+        RecipeToolResult result = search.toToolResult(hit);
+
+        assertThat(result.id()).isEqualTo(1L);
+        assertThat(result.score()).isBetween(0.0, 1.0);
+        assertThat(result.reason()).contains("matches 1 of 1 search terms: eggs", "you have 1 of 2 ingredients");
+    }
+
+    @Test
     void cardListsMissingIngredientsByWholeWordsAndSkipsLinesWithoutIngredient() {
         Recipe recipe = recipe(1, "eggs", "ham");
         RecipeIngredient withoutIngredient = new RecipeIngredient();
@@ -140,6 +180,11 @@ class RecipeSearchServiceTest {
             ReflectionTestUtils.setField(line, "rawText", "1 " + name);
             recipe.getIngredients().add(line);
         }
+        return recipe;
+    }
+
+    private static Recipe withCalories(Recipe recipe, double calories) {
+        ReflectionTestUtils.setField(recipe, "calories", calories);
         return recipe;
     }
 }
