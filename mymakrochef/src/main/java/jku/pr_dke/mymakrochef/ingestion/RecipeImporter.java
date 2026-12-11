@@ -1,6 +1,7 @@
 package jku.pr_dke.mymakrochef.ingestion;
 
 import jku.pr_dke.mymakrochef.ingestion.RecipePreparer.Recipe;
+import jku.pr_dke.mymakrochef.ingestion.embedding.RecipeEmbedder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.PropertyNamingStrategies;
 import tools.jackson.databind.json.JsonMapper;
@@ -29,8 +30,10 @@ import java.util.Set;
  * </ul>
  * Beide Modi dürfen beliebig oft laufen. Alles passiert in einer Transaktion: Geht etwas schief,
  * wird nichts gespeichert. Am Ende wird für alle Rezepte ohne Suchtext der Suchtext geschrieben.
+ * Nach dem Speichern erzeugt RecipeEmbedder die fehlenden Embeddings.
  * <p>
- * Programmargumente: {@code new|overwrite <recipes.json>}, Umgebungsvariablen: DB_URL, DB_USER, DB_PASSWORD
+ * Programmargumente: {@code new|overwrite <recipes.json>},
+ * Umgebungsvariablen: DB_URL, DB_USER, DB_PASSWORD, GEMINI_API_KEY
  */
 public class RecipeImporter {
 
@@ -69,7 +72,7 @@ public class RecipeImporter {
             where r.search_text is null
             """;
 
-    public static void main(String[] args) throws SQLException {
+    public static void main(String[] args) throws SQLException, InterruptedException {
         if (args.length != 2) {
             System.err.println("Aufruf: RecipeImporter new|overwrite <recipes.json>");
             System.exit(1);
@@ -115,6 +118,11 @@ public class RecipeImporter {
                 connection.rollback();
                 throw e;
             }
+
+            // Embeddings erst nach dem commit: Die Rezepte sind dann sicher gespeichert,
+            // auch wenn Gemini nicht erreichbar ist. Dann einfach RecipeEmbedder allein starten.
+            connection.setAutoCommit(true);
+            RecipeEmbedder.fillMissingEmbeddings(connection, requireEnv("GEMINI_API_KEY"));
         }
         System.out.println(imported + " Rezepte gespeichert, " + skipped + " schon vorhanden und übersprungen");
     }
