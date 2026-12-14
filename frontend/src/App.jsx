@@ -4,6 +4,9 @@ import './App.css';
 import { sendChatMessage } from './recipeService';
 import Profile from './Profile';
 import SidePanel from './SidePanel';
+import RecipeCard from './RecipeCard';
+import MealPlan from './MealPlan';
+import IngredientInput from './IngredientInput';
 import Logo from './icons/Logo';
 import ChatIcon from './icons/ChatIcon';
 import PantryIcon from './icons/PantryIcon';
@@ -599,7 +602,8 @@ function MainApp({onLogout}) {
                 {
                     sender: 'bot',
                     text: response.reply,
-                    recipes: response.recipes
+                    recipes: response.recipes,
+                    mealPlan: response.mealPlan
                 }
             ]);
         } catch (error) {
@@ -726,56 +730,13 @@ function MainApp({onLogout}) {
                                     {item.recipes && item.recipes.length > 0 && (
                                         <div className="recipes">
                                             {item.recipes.map(recipe => (
-                                                <article className="recipe" key={recipe.id}>
-                                                    <h3>{recipe.name}</h3>
-
-                                                    <p className="calories">
-                                                        {recipe.calories} kcal per serving
-                                                    </p>
-
-                                                    <div className="macro-values">
-                                                        <span> {recipe.protein} g protein</span>
-                                                        <span> {recipe.carbs} g carbs</span>
-                                                        <span> {recipe.fat} g fat</span>
-                                                    </div>
-
-                                                    <h4>Ingredients</h4>
-                                                    <ul>
-                                                        {recipe.ingredients.map(ingredient => (
-                                                            <li key={ingredient}>{ingredient}</li>
-                                                        ))}
-                                                    </ul>
-
-                                                    {recipe.steps && recipe.steps.length > 0 && (
-                                                        <>
-                                                            <h4>Directions</h4>
-                                                            <ol className="steps">
-                                                                {recipe.steps.map((step, index) => (
-                                                                    <li key={index}>{step}</li>
-                                                                ))}
-                                                            </ol>
-                                                        </>
-                                                    )}
-
-                                                    {recipe.missingIngredients.length > 0 && (
-                                                        <p className="missing">
-                                                            Missing ingredients: {' '}
-                                                            {recipe.missingIngredients.join(', ')}
-                                                        </p>
-                                                    )}
-
-                                                    {recipe.sourceUrl && (
-                                                        <a
-                                                            href={recipe.sourceUrl}
-                                                            target="_blank"
-                                                            rel="noopener noreferrer"
-                                                        >
-                                                            View original recipe
-                                                        </a>
-                                                    )}
-                                                </article>
+                                                <RecipeCard key={recipe.id} recipe={recipe} />
                                             ))}
                                         </div>
+                                    )}
+
+                                    {item.mealPlan && item.mealPlan.days.length > 0 && (
+                                        <MealPlan plan={item.mealPlan} />
                                     )}
                                 </div>
                             ))}
@@ -892,10 +853,11 @@ function MainApp({onLogout}) {
                         <h3 className="add-heading">Add another ingredient</h3>
 
                         <form className="pantry-form" onSubmit={addIngredient}>
-                            <input
+                            <IngredientInput
                                 placeholder="Ingredient, e.g. tomatoes"
                                 value={newName}
-                                onChange={event => setNewName(event.target.value)}
+                                onChange={setNewName}
+                                pantryItems={ingredients}
                                 required
                             />
 

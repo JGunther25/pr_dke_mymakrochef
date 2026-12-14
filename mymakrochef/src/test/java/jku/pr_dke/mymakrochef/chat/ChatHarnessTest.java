@@ -10,6 +10,12 @@ import jku.pr_dke.mymakrochef.chat.trace.ChatTrace;
 import jku.pr_dke.mymakrochef.chat.trace.TraceWriter;
 import jku.pr_dke.mymakrochef.config.HarnessProperties;
 import jku.pr_dke.mymakrochef.dto.*;
+import jku.pr_dke.mymakrochef.mealplan.MealPlan;
+import jku.pr_dke.mymakrochef.mealplan.MealPlanRequest;
+import jku.pr_dke.mymakrochef.mealplan.MealPlanService;
+import jku.pr_dke.mymakrochef.mealplan.MealSlot;
+import jku.pr_dke.mymakrochef.mealplan.PlannedDay;
+import jku.pr_dke.mymakrochef.mealplan.PlannedMeal;
 import jku.pr_dke.mymakrochef.nutrition.Nutrition;
 import jku.pr_dke.mymakrochef.nutrition.NutritionService;
 import jku.pr_dke.mymakrochef.recipe.Recipe;
@@ -24,6 +30,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -56,6 +63,7 @@ class ChatHarnessTest {
     private final LlmClient llmClient = mock(LlmClient.class);
     private final TraceWriter traceWriter = mock(TraceWriter.class);
     private final ProfileFilters profileFilters = mock(ProfileFilters.class);
+    private final MealPlanService mealPlanService = mock(MealPlanService.class);
 
     private final Recipe recipe = new Recipe();
     private final RecipeCard card = new RecipeCard(1L, "Egg Salad", 300.0, 20.0, 5.0, 10.0,
@@ -80,7 +88,7 @@ class ChatHarnessTest {
     private ChatHarness harness(int maxIterations, int maxTokens, Duration maxDuration) {
         return new ChatHarness(recipeSearch, llmClient, traceWriter,
                 new HarnessProperties(maxIterations, 50, maxTokens, maxDuration), new NutritionService(),
-                profileFilters);
+                profileFilters, mealPlanService);
     }
 
     private static SearchResult found(ScoredRecipe hit) {
@@ -134,9 +142,8 @@ class ChatHarnessTest {
                 .contains("Message: something with eggs")
                 .contains("Ingredients at home: eggs")
                 .doesNotContain("milk");
-        assertThat(sentTools.get(0)).containsExactly(
-                ChatHarnessConstants.SEARCH_TOOL, ChatHarnessConstants.NUTRITION_TOOL,
-                ChatHarnessConstants.REMAINING_TOOL);
+        assertThat(sentTools.get(0)).containsExactlyElementsOf(ChatHarnessConstants.TOOLS);
+        assertThat(ChatHarnessConstants.TOOLS).contains(ChatHarnessConstants.MEAL_PLAN_TOOL);
 
         // Runde 2: Tool-Aufruf und Tool-Ergebnis stehen im Kontext
         List<LlmMessage> second = sentContexts.get(1);
@@ -677,5 +684,166 @@ class ChatHarnessTest {
     @Test
     void searchToolOffersCount() {
         assertThat(ChatHarnessConstants.SEARCH_TOOL.parameters().toString()).contains("count");
+    }
+
+    // ---- Essensplan ----
+
+    private MealPlan onePlannedDay(LocalDate date) {
+        Recipe salad = mock(Recipe.class);
+        when(salad.getId()).thenReturn(7L);
+        when(salad.getName()).thenReturn("Egg Salad");
+        when(salad.getCalories()).thenReturn(500.0);
+        PlannedDay day = new PlannedDay(date, List.of(new PlannedMeal(MealSlot.BREAKFAST, salad, 0.9, false)),
+                new Nutrition(500.0, 0.0, 0.0, 0.0), new Nutrition(1500.0, null, null, null));
+        return new MealPlan(List.of(day), GOALS, 0, Set.of());
+    }
+
+    private static final Nutrition GOALS = new Nutrition(2000.0, null, null, null);
+
+    private ChatResponse askForPlan(String arguments, Nutrition goals) {
+        modelAnswers(toolCall(new ToolCall("call_1", "create_meal_plan", arguments)), answer("Here is your plan."));
+        return harness(6).handle(new ChatRequest("plan my meals", List.of(new PantryItem("Eggs", 2.0, "pcs", true)),
+                goals));
+    }
+
+    private MealPlanRequest sentPlanRequest() {
+        ArgumentCaptor<MealPlanRequest> captor = ArgumentCaptor.forClass(MealPlanRequest.class);
+        verify(mealPlanService).plan(captor.capture());
+        return captor.getValue();
+    }
+
+    @Test
+    void mealPlanDefaultsToOneDayFromTomorrowWithThreeMeals() {
+        LocalDate tomorrow = LocalDate.now().plusDays(1);
+        MealPlan plan = onePlannedDay(tomorrow);
+        when(mealPlanService.plan(any())).thenReturn(plan);
+
+        ChatResponse response = askForPlan("{}", GOALS);
+
+        MealPlanRequest sent = sentPlanRequest();
+        assertThat(sent.startDate()).isEqualTo(tomorrow);
+        assertThat(sent.days()).isEqualTo(1);
+        assertThat(sent.meals()).containsExactly(MealSlot.BREAKFAST, MealSlot.LUNCH, MealSlot.DINNER);
+        // Ohne gewünschte Zutaten wird der Vorrat bevorzugt
+        assertThat(sent.preferences()).containsExactly("eggs");
+        assertThat(sent.goals()).isEqualTo(GOALS);
+
+        assertThat(response.mealPlan().days()).hasSize(1);
+        assertThat(response.mealPlan().days().getFirst().date()).isEqualTo(tomorrow);
+        assertThat(response.mealPlan().days().getFirst().meals().getFirst().meal()).isEqualTo("breakfast");
+        assertThat(response.mealPlan().days().getFirst().meals().getFirst().recipe()).isEqualTo(card);
+        assertThat(response.recipes()).isEmpty();
+    }
+
+    @Test
+    void mealPlanToolResultIsCompactWithDateWeekdayAndTotals() {
+        LocalDate tomorrow = LocalDate.now().plusDays(1);
+        MealPlan plan = onePlannedDay(tomorrow);
+        when(mealPlanService.plan(any())).thenReturn(plan);
+
+        askForPlan("{}", GOALS);
+
+        String result = sentContexts.get(1).get(3).content();
+        assertThat(result).contains("\"date\":\"" + tomorrow + "\"",
+                "\"weekday\":\"" + tomorrow.getDayOfWeek().getDisplayName(java.time.format.TextStyle.FULL,
+                        java.util.Locale.ENGLISH) + "\"",
+                "\"meal\":\"breakfast\"", "\"name\":\"Egg Salad\"", "\"leftOver\":{\"calories\":1500.0",
+                "\"repeatedMeals\":0");
+        assertThat(result).doesNotContain("ingredients", "steps");
+    }
+
+    @Test
+    void mealPlanForAWeekFromTodayWithChosenMealsInDayOrder() {
+        MealPlan plan = onePlannedDay(LocalDate.now());
+        when(mealPlanService.plan(any())).thenReturn(plan);
+
+        askForPlan("{\"start\":\"today\",\"days\":7,\"meals\":[\"Snack\",\"dinner\",\"breakfast\",\"dinner\"],"
+                + "\"ingredients\":[\" Chicken \"]}", GOALS);
+
+        MealPlanRequest sent = sentPlanRequest();
+        assertThat(sent.startDate()).isEqualTo(LocalDate.now());
+        assertThat(sent.days()).isEqualTo(7);
+        assertThat(sent.meals()).containsExactly(MealSlot.BREAKFAST, MealSlot.DINNER, MealSlot.SNACK);
+        assertThat(sent.preferences()).containsExactly("chicken");
+    }
+
+    @Test
+    void moreThanSevenDaysGiveASevenDayPlanAndTellTheModel() {
+        MealPlan plan = onePlannedDay(LocalDate.now().plusDays(1));
+        when(mealPlanService.plan(any())).thenReturn(plan);
+
+        ChatResponse response = askForPlan("{\"days\":10}", GOALS);
+
+        assertThat(sentPlanRequest().days()).isEqualTo(7);
+        assertThat(sentContexts.get(1).get(3).content())
+                .contains("\"requestedDays\":10", "\"note\":\"Only 7 days can be planned");
+        assertThat(response.mealPlan()).isNotNull();
+    }
+
+    @Test
+    void sevenDaysOrLessHaveNoNote() {
+        MealPlan plan = onePlannedDay(LocalDate.now().plusDays(1));
+        when(mealPlanService.plan(any())).thenReturn(plan);
+
+        askForPlan("{\"days\":7}", GOALS);
+
+        assertThat(sentPlanRequest().days()).isEqualTo(7);
+        assertThat(sentContexts.get(1).get(3).content()).doesNotContain("requestedDays", "note");
+    }
+
+    @Test
+    void mealPlanRejectsZeroDays() {
+        ChatResponse response = askForPlan("{\"days\":0}", GOALS);
+
+        assertThat(sentContexts.get(1).get(3).content()).isEqualTo("Error: days must be at least 1");
+        assertThat(response.mealPlan()).isNull();
+        verifyNoInteractions(mealPlanService);
+    }
+
+    @Test
+    void mealPlanRejectsUnknownStart() {
+        askForPlan("{\"start\":\"next monday\"}", GOALS);
+
+        assertThat(sentContexts.get(1).get(3).content()).isEqualTo("Error: start must be today or tomorrow");
+        verifyNoInteractions(mealPlanService);
+    }
+
+    @Test
+    void mealPlanRejectsUnknownMeal() {
+        askForPlan("{\"meals\":[\"brunch\"]}", GOALS);
+
+        assertThat(sentContexts.get(1).get(3).content()).startsWith("Error: unknown meal brunch");
+        verifyNoInteractions(mealPlanService);
+    }
+
+    @Test
+    void mealPlanNeedsGoals() {
+        askForPlan("{}", null);
+
+        assertThat(sentContexts.get(1).get(3).content()).startsWith("Error: no daily goals set");
+        verifyNoInteractions(mealPlanService);
+    }
+
+    @Test
+    void emptyMealPlanIsReportedAsNoMatch() {
+        when(mealPlanService.plan(any())).thenReturn(new MealPlan(List.of(), GOALS, 0, Set.of()));
+
+        ChatResponse response = askForPlan("{}", GOALS);
+
+        assertThat(sentContexts.get(1).get(3).content())
+                .isEqualTo("{\"status\":\"NO_MATCH\",\"reason\":\"FILTERS_EXCLUDED_ALL\"}");
+        assertThat(response.mealPlan()).isNull();
+    }
+
+    @Test
+    void recipesFromThePlanCanBeUsedForNutrition() {
+        MealPlan plan = onePlannedDay(LocalDate.now().plusDays(1));
+        when(mealPlanService.plan(any())).thenReturn(plan);
+        modelAnswers(toolCall(new ToolCall("call_1", "create_meal_plan", "{}")),
+                toolCall(new ToolCall("call_2", "calculate_nutrition", "{\"recipeId\":7}")), answer("Done."));
+
+        harness(6).handle(new ChatRequest("plan tomorrow", List.of(), GOALS));
+
+        assertThat(sentContexts.get(2).get(5).content()).doesNotStartWith("Error");
     }
 }

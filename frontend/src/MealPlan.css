@@ -1,0 +1,208 @@
+/* Essensplan im Chat, im Stil der Rezeptkarten */
+.meal-plan {
+    margin-top: 20px;
+    border: 1px solid #e0e9e3;
+    border-radius: 14px;
+    padding: 18px 20px;
+    background: #ffffff;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.04);
+}
+
+.meal-plan-header h3 {
+    margin: 0 0 14px;
+    color: #16834a;
+    font-size: 18px;
+}
+
+/* Tage zum Umschalten; bei 7 Tagen seitlich scrollbar */
+.day-tabs {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 6px;
+    margin-bottom: 16px;
+}
+
+.day-tab {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 8px 12px;
+    border: 1px solid #e0e9e3;
+    border-radius: 10px;
+    background: #f7faf8;
+    color: #2b3a31;
+    cursor: pointer;
+    font: inherit;
+}
+
+.day-tab:hover {
+    border-color: #9fd1b3;
+}
+
+.day-tab:focus-visible {
+    outline: 2px solid #16834a;
+    outline-offset: 2px;
+}
+
+.day-tab.active {
+    background: #16834a;
+    border-color: #16834a;
+    color: #ffffff;
+}
+
+.day-tab-date {
+    font-size: 13px;
+    font-weight: bold;
+}
+
+.day-tab-kcal {
+    font-size: 12px;
+    opacity: 0.85;
+}
+
+.plan-day-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.plan-day-title h4 {
+    margin: 0;
+    font-size: 15px;
+}
+
+.left-badge {
+    background: #eaf5ee;
+    color: #19683e;
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: bold;
+}
+
+.left-badge.over {
+    background: #fff4df;
+    color: #88601c;
+}
+
+/* Fortschritt zum Tagesziel */
+.goal-bars {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px 16px;
+    margin-bottom: 16px;
+}
+
+.goal-bar-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #65766b;
+    margin-bottom: 4px;
+}
+
+.goal-bar-label .over {
+    color: #88601c;
+    font-weight: bold;
+}
+
+.goal-bar-track {
+    height: 6px;
+    border-radius: 3px;
+    background: #edf1ee;
+    overflow: hidden;
+}
+
+.goal-bar-fill {
+    height: 100%;
+    border-radius: 3px;
+    background: #16834a;
+}
+
+.goal-bar-fill.over {
+    background: #d99a2b;
+}
+
+/* Mahlzeiten als aufklappbare Zeilen */
+.planned-meals {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.planned-meal {
+    border: 1px solid #e6eae6;
+    border-radius: 10px;
+    background: #fbfcfb;
+}
+
+.planned-meal summary {
+    display: grid;
+    grid-template-columns: 80px 1fr auto auto;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    cursor: pointer;
+    list-style: none;
+}
+
+.planned-meal summary::-webkit-details-marker {
+    display: none;
+}
+
+.planned-meal summary::after {
+    content: '▾';
+    color: #65766b;
+    transition: transform 0.15s;
+}
+
+.planned-meal[open] summary::after {
+    transform: rotate(180deg);
+}
+
+.planned-meal summary:focus-visible {
+    outline: 2px solid #16834a;
+    outline-offset: -2px;
+    border-radius: 10px;
+}
+
+.meal-label {
+    font-size: 12px;
+    font-weight: bold;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #16834a;
+}
+
+.meal-name {
+    font-weight: 600;
+    color: #2b3a31;
+}
+
+.meal-kcal {
+    grid-column: 3;
+    grid-row: 1;
+    font-size: 13px;
+    color: #65766b;
+}
+
+.planned-meal .recipe {
+    margin: 0 10px 10px;
+    box-shadow: none;
+}
+
+@media (max-width: 520px) {
+    .planned-meal summary {
+        grid-template-columns: 1fr auto auto;
+    }
+
+    .meal-label {
+        grid-column: 1 / -1;
+    }
+}

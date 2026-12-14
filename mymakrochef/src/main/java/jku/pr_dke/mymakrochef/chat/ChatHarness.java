@@ -8,6 +8,12 @@ import jku.pr_dke.mymakrochef.chat.trace.ChatTrace;
 import jku.pr_dke.mymakrochef.chat.trace.TraceWriter;
 import jku.pr_dke.mymakrochef.config.HarnessProperties;
 import jku.pr_dke.mymakrochef.dto.*;
+import jku.pr_dke.mymakrochef.mealplan.MealPlan;
+import jku.pr_dke.mymakrochef.mealplan.MealPlanRequest;
+import jku.pr_dke.mymakrochef.mealplan.MealPlanService;
+import jku.pr_dke.mymakrochef.mealplan.MealSlot;
+import jku.pr_dke.mymakrochef.mealplan.PlannedDay;
+import jku.pr_dke.mymakrochef.mealplan.PlannedMeal;
 import jku.pr_dke.mymakrochef.nutrition.Nutrition;
 import jku.pr_dke.mymakrochef.nutrition.NutritionArgs;
 import jku.pr_dke.mymakrochef.nutrition.NutritionService;
@@ -23,11 +29,14 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.format.TextStyle;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -58,22 +67,33 @@ public class ChatHarness {
      */
     record SearchArgs(List<String> ingredients, Integer count) {}
 
+    /**
+     * Die Argumente, die das Modell an create_meal_plan schickt.
+     *
+     * @param start "today" oder "tomorrow"; {@code null} heißt morgen
+     * @param days  Anzahl der Tage; {@code null} heißt 1, mehr als 7 werden auf 7 begrenzt
+     * @param meals Mahlzeiten pro Tag; {@code null} oder leer heißt Frühstück, Mittag- und Abendessen
+     */
+    record MealPlanArgs(String start, Integer days, List<String> meals, List<String> ingredients) {}
+
     private final RecipeSearchService recipeSearch;
     private final LlmClient llmClient;
     private final TraceWriter traceWriter;
     private final HarnessProperties properties;
     private final NutritionService nutritionService;
     private final ProfileFilters profileFilters;
+    private final MealPlanService mealPlanService;
 
     public ChatHarness(RecipeSearchService recipeSearch, LlmClient llmClient, TraceWriter traceWriter,
                        HarnessProperties properties, NutritionService nutritionService,
-                       ProfileFilters profileFilters) {
+                       ProfileFilters profileFilters, MealPlanService mealPlanService) {
         this.recipeSearch = recipeSearch;
         this.llmClient = llmClient;
         this.traceWriter = traceWriter;
         this.properties = properties;
         this.nutritionService = nutritionService;
         this.profileFilters = profileFilters;
+        this.mealPlanService = mealPlanService;
     }
 
     public ChatResponse handle(ChatRequest request) {
@@ -100,34 +120,33 @@ public class ChatHarness {
         context.add(LlmMessage.system(SYSTEM_PROMPT));
         context.add(LlmMessage.user(userPrompt));
 
-        // Werden von den Tool-Aufrufen gefüllt
-        Set<String> searchWords = new LinkedHashSet<>();
-        Map<Long, ScoredRecipe> found = new LinkedHashMap<>();
-        // Die Rezepte der letzten Suchrunde: nur sie werden als Karten gezeigt
-        List<ScoredRecipe> shown = new ArrayList<>();
-        LoopResult loop = runLoop(context, searchWords, found, shown,
-                new UserContext(pantryWords, filters, request.goals()));
+        // Wird von den Tool-Aufrufen gefüllt
+        ToolState tools = new ToolState();
+        LoopResult loop = runLoop(context, tools, new UserContext(pantryWords, filters, request.goals()));
 
-        List<RecipeHit> hits = found.values().stream()
+        List<RecipeHit> hits = tools.found.values().stream()
                 .map(hit -> new RecipeHit(hit.recipe().getId(), hit.recipe().getName(), hit.score(), hit.rank(), hit.reason()))
                 .toList();
         // searchMillis bleibt 0: die Suche läuft jetzt innerhalb der Schleife und zählt zu llmMillis
         traceWriter.write(new ChatTrace(timestamp, message, new ArrayList<>(pantryWords), filters,
-                new ArrayList<>(searchWords), hits, true, loop.iterations(), SYSTEM_PROMPT, userPrompt,
+                new ArrayList<>(tools.searchWords), hits, true, loop.iterations(), SYSTEM_PROMPT, userPrompt,
                 loop.model(), loop.reply(), loop.error(), 0, loop.millis(),
                 loop.promptTokens(), loop.completionTokens(), context));
 
-        List<RecipeCard> cards = shown.stream()
+        MealPlanView mealPlan = tools.mealPlan == null ? null : toView(tools.mealPlan, pantryWords);
+        // Mit Essensplan zeigt das Frontend die Rezepte im Plan, nicht zusätzlich als lose Karten
+        List<RecipeCard> cards = mealPlan != null ? List.of() : tools.shown.stream()
                 .map(hit -> recipeSearch.toCard(hit.recipe(), pantryWords))
                 .toList();
         String reply = loop.reply();
-        if (cards.isEmpty() && LIMIT_REPLY.equals(reply)) {
+        boolean nothingToShow = cards.isEmpty() && mealPlan == null;
+        if (nothingToShow && LIMIT_REPLY.equals(reply)) {
             reply = LIMIT_REPLY_NO_RECIPES;
         }
-        if (cards.isEmpty() && AI_UNAVAILABLE_REPLY.equals(reply)) {
+        if (nothingToShow && AI_UNAVAILABLE_REPLY.equals(reply)) {
             reply = AI_UNAVAILABLE_REPLY_NO_RECIPES;
         }
-        return new ChatResponse(reply, cards);
+        return new ChatResponse(reply, cards, mealPlan);
     }
 
     /** Ergebnis der Modell-Schleife, für Antwort und Trace. */
@@ -137,13 +156,9 @@ public class ChatHarness {
     /**
      * Modellaufruf mit der maximalen Anzahl an Iterations festgelegt in den HarnessProperties properties.maxIterations()
      * Jede Antwort des Modells wird an den Kontext angehängt, damit die nächste Runde sie sieht.
-     * <p>
-     * {@code shown} enthält danach die Rezepte der letzten Runde, in der eine Suche Treffer hatte.
-     * Sucht das Modell später erneut (z. B. um die Suche einzugrenzen), ersetzt das die früheren Karten;
-     * mehrere Suchen in derselben Runde (z. B. "ein Rezept mit Huhn und eins mit Reis") werden zusammengeführt.
+     * Was die Tools liefern, sammelt {@code tools} (siehe {@link ToolState}).
      */
-    LoopResult runLoop(List<LlmMessage> context, Set<String> searchWords, Map<Long, ScoredRecipe> found,
-                       List<ScoredRecipe> shown, UserContext user) {
+    LoopResult runLoop(List<LlmMessage> context, ToolState tools, UserContext user) {
         long start = System.nanoTime();
         Instant deadline = Instant.now().plus(properties.maxDuration());
         int iterations = 0;
@@ -158,7 +173,7 @@ public class ChatHarness {
                             promptTokens, completionTokens);
                 }
                 iterations++;
-                LlmResult result = llmClient.chat(context, List.of(SEARCH_TOOL, NUTRITION_TOOL, REMAINING_TOOL));
+                LlmResult result = llmClient.chat(context, TOOLS);
                 model = result.model();
                 if (result.promptTokens() != null) {
                     promptTokens += result.promptTokens();
@@ -181,7 +196,7 @@ public class ChatHarness {
                 for (ToolCall call : result.toolCalls()) {
                     String toolResult;
                     try {
-                        toolResult = runTool(call, searchWords, found, roundHits, user);
+                        toolResult = runTool(call, tools, roundHits, user);
                     } catch (JacksonException e) {
                         toolResult = "Error: arguments are not valid JSON";
                     } catch (RuntimeException e) {
@@ -191,8 +206,8 @@ public class ChatHarness {
                     context.add(LlmMessage.toolResult(call.id(), toolResult));
                 }
                 if (!roundHits.isEmpty()) {
-                    shown.clear();
-                    shown.addAll(roundHits.values());
+                    tools.shown.clear();
+                    tools.shown.addAll(roundHits.values());
                 }
             }
         } catch (RuntimeException e) {
@@ -231,10 +246,13 @@ public class ChatHarness {
      * Führt einen Tool-Aufruf des Modells aus und gibt das Ergebnis als Text für das Modell zurück.
      * Die Suchwörter und gefundenen Rezepte werden für Trace und Rezeptkarten gesammelt.
      */
-    private String runTool(ToolCall call, Set<String> searchWords, Map<Long, ScoredRecipe> found,
-                           Map<Long, ScoredRecipe> roundHits, UserContext user) {
+    private String runTool(ToolCall call, ToolState tools, Map<Long, ScoredRecipe> roundHits, UserContext user) {
+        Map<Long, ScoredRecipe> found = tools.found;
         if (NUTRITION_TOOL.name().equals(call.name())) {
             return runNutritionTool(call, found);
+        }
+        if (MEAL_PLAN_TOOL.name().equals(call.name())) {
+            return runMealPlanTool(call, tools, user);
         }
         if (REMAINING_TOOL.name().equals(call.name())) {
             return runRemainingTool(call, user);
@@ -255,7 +273,7 @@ public class ChatHarness {
         if (args.count() != null && args.count() < 1) {
             return "Error: count must be at least 1";
         }
-        searchWords.addAll(words);
+        tools.searchWords.addAll(words);
 
         int count = args.count() == null ? RecipeSearchService.DEFAULT_RECIPES : args.count();
         SearchResult result = recipeSearch.search(words, user.pantry(), user.filters(), user.remaining().get(), count);
@@ -270,6 +288,124 @@ public class ChatHarness {
                 .map(recipeSearch::toToolResult)
                 .toList();
         return JSON.writeValueAsString(results);
+    }
+
+    /**
+     * Erstellt einen Essensplan (1 bis 7 Tage). Jeder Tag startet beim vollen Tagesziel; was heute schon
+     * gegessen wurde, zählt nicht. Das Datum rechnet der Server aus, nicht das Modell.
+     */
+    private String runMealPlanTool(ToolCall call, ToolState tools, UserContext user) {
+        Nutrition goals = user.goals();
+        if (goals == null || goals.equals(new Nutrition(null, null, null, null))) {
+            return "Error: no daily goals set, ask the user to enter them in the profile";
+        }
+        MealPlanArgs args = JSON.readValue(call.arguments(), MealPlanArgs.class);
+        int requestedDays = args.days() == null ? 1 : args.days();
+        if (requestedDays < 1) {
+            return "Error: days must be at least 1";
+        }
+        // Mehr als 7 Tage gibt es nicht: statt eines Fehlers wird der längste mögliche Plan erstellt
+        int days = Math.min(requestedDays, MealPlanService.MAX_DAYS);
+        String start = args.start() == null ? "tomorrow" : args.start().strip().toLowerCase(Locale.ROOT);
+        LocalDate startDate;
+        switch (start) {
+            case "today" -> startDate = LocalDate.now();
+            case "tomorrow" -> startDate = LocalDate.now().plusDays(1);
+            default -> {
+                return "Error: start must be today or tomorrow";
+            }
+        }
+        List<MealSlot> meals = new ArrayList<>();
+        if (args.meals() == null || args.meals().isEmpty()) {
+            meals.addAll(DEFAULT_MEALS);
+        } else {
+            for (String label : args.meals()) {
+                MealSlot slot = MealSlot.fromLabel(label);
+                if (slot == null) {
+                    return "Error: unknown meal " + label + ", use breakfast, lunch, dinner or snack";
+                }
+                if (!meals.contains(slot)) {
+                    meals.add(slot);
+                }
+            }
+            // Immer in Tagesreihenfolge planen, egal in welcher Reihenfolge das Modell sie nennt
+            meals.sort(null);
+        }
+        Set<String> preferences = new LinkedHashSet<>();
+        if (args.ingredients() != null) {
+            args.ingredients().stream()
+                    .filter(word -> word != null && !word.isBlank())
+                    .forEach(word -> preferences.add(word.strip().toLowerCase(Locale.ROOT)));
+        }
+        if (preferences.isEmpty()) {
+            preferences.addAll(user.pantry());
+        }
+
+        MealPlan plan = mealPlanService.plan(new MealPlanRequest(startDate, days, meals, preferences,
+                user.filters(), goals));
+        if (plan.isEmpty()) {
+            return "{\"status\":\"NO_MATCH\",\"reason\":\"FILTERS_EXCLUDED_ALL\"}";
+        }
+        tools.mealPlan = plan;
+        // Die Rezepte im Plan darf calculate_nutrition danach auch verwenden
+        plan.days().forEach(day -> day.meals().forEach(meal ->
+                tools.found.putIfAbsent(meal.recipe().getId(), new ScoredRecipe(meal.recipe(), 0))));
+        Map<String, Object> result = toToolResult(plan);
+        if (requestedDays > days) {
+            result.put("requestedDays", requestedDays);
+            result.put("note", "Only " + MealPlanService.MAX_DAYS + " days can be planned, so the plan covers "
+                    + MealPlanService.MAX_DAYS + " days.");
+        }
+        return JSON.writeValueAsString(result);
+    }
+
+    /**
+     * Der Plan, wie ihn das Modell sieht: knapp, ohne Zutaten und Schritte, damit auch 7 Tage
+     * ins Token-Budget passen. Die Karten zeigt das Frontend.
+     */
+    private static Map<String, Object> toToolResult(MealPlan plan) {
+        List<Map<String, Object>> days = new ArrayList<>();
+        for (PlannedDay day : plan.days()) {
+            List<Map<String, Object>> meals = new ArrayList<>();
+            for (PlannedMeal meal : day.meals()) {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("meal", meal.slot().label());
+                entry.put("recipeId", meal.recipe().getId());
+                entry.put("name", meal.recipe().getName());
+                entry.put("calories", meal.recipe().getCalories());
+                entry.put("protein", meal.recipe().getProtein());
+                entry.put("carbs", meal.recipe().getCarbs());
+                entry.put("fat", meal.recipe().getFat());
+                entry.put("minutes", meal.recipe().getMinutes());
+                meals.add(entry);
+            }
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("date", day.date().toString());
+            entry.put("weekday", day.date().getDayOfWeek().getDisplayName(TextStyle.FULL, Locale.ENGLISH));
+            entry.put("meals", meals);
+            entry.put("total", day.total());
+            entry.put("leftOver", day.leftOver());
+            days.add(entry);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("goals", plan.goals());
+        result.put("days", days);
+        result.put("repeatedMeals", plan.repeatedMeals());
+        result.put("mealsWithoutMatchingTag", plan.slotsWithoutTag().stream().map(MealSlot::label).toList());
+        return result;
+    }
+
+    /** Der Plan fürs Frontend, mit vollständigen Rezeptkarten. */
+    private MealPlanView toView(MealPlan plan, Set<String> pantryWords) {
+        List<MealPlanDay> days = plan.days().stream()
+                .map(day -> new MealPlanDay(day.date(),
+                        day.meals().stream()
+                                .map(meal -> new MealPlanEntry(meal.slot().label(),
+                                        recipeSearch.toCard(meal.recipe(), pantryWords)))
+                                .toList(),
+                        day.total(), day.leftOver()))
+                .toList();
+        return new MealPlanView(days, plan.goals());
     }
 
     private String runNutritionTool(ToolCall call, Map<Long, ScoredRecipe> found) {

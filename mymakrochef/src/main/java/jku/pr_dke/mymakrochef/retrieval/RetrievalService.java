@@ -99,6 +99,24 @@ public class RetrievalService {
         return new RetrievalResult(hits, outcome, List.copyOf(searchTerms));
     }
 
+    /**
+     * Alle Rezepte, die die verbindlichen Filter (Ernährungsform, Grenzwerte, Allergene) erfüllen,
+     * ohne Suchbegriffe und ohne Bewertung. Grundlage für den Essensplan, der selbst auswählt.
+     * Filtert wie {@link #searchTerms}; ändern sich dort die Filter, muss diese Methode mitgezogen werden.
+     *
+     * @param filters verbindliche Filter; {@code null} heißt keine Filter
+     */
+    public List<Recipe> allowedRecipes(RecipeFilters filters) {
+        List<Recipe> recipes = recipeRepository.findAllWithIngredients();
+        Set<Long> allergenExcluded = recipes.isEmpty() || filters == null
+                ? Set.of()
+                : allergenLookup.recipeIdsToExclude(filters.allergens());
+        return recipes.stream()
+                .filter(recipe -> !allergenExcluded.contains(recipe.getId()))
+                .filter(recipe -> RecipeHardFilter.matches(recipe, filters))
+                .toList();
+    }
+
     /** Die Wörter der Nachricht ohne Füllwörter und ohne Wörter mit weniger als 3 Buchstaben. */
     static Set<String> messageTerms(String message) {
         if (message == null) {

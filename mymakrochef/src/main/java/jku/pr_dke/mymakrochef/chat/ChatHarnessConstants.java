@@ -1,6 +1,7 @@
 package jku.pr_dke.mymakrochef.chat;
 
 import jku.pr_dke.mymakrochef.ai.ToolDefinition;
+import jku.pr_dke.mymakrochef.mealplan.MealSlot;
 
 import java.util.List;
 import java.util.Map;
@@ -43,6 +44,17 @@ final class ChatHarnessConstants {
             - If the user wants recipes that fit what is left of their daily goals, call
               calculate_remaining_nutrition first and then search_recipes; the search then ranks by the remaining
               budget automatically. Each recipe has a score (0 to 1) and a reason; use the reason to explain your choice.
+            - If the user asks for a meal plan (for a day, tomorrow, the week or up to 7 days), call create_meal_plan
+              once. Do not call search_recipes for the plan. Pass days as the user asked ("a week" = 7, "10 days" = 10),
+              start ("tomorrow" unless the user says today) and meals only if the user names them. At most 7 days are
+              planned: if the result has a note and requestedDays, tell the user in one short sentence that the plan
+              covers 7 days because that is the maximum. Every planned day starts at 0: what the user already ate today does not count. If the user
+              wants what is left of today instead, use calculate_remaining_nutrition and search_recipes.
+            - The app shows the whole plan with all recipes. For one day, name each meal in one short sentence; for
+              several days, summarise the plan in 2 to 4 sentences (e.g. how close the days are to the goals) without
+              listing every meal. Use only the numbers from the tool. If repeatedMeals is above 0 or
+              mealsWithoutMatchingTag is not empty, mention it briefly. If the user asks for another plan, call
+              create_meal_plan again; it picks different recipes.
             - Never give medical advice (diagnosis, symptoms, medication, insulin, treating or curing diseases)
               and do not call the tool for it. Politely say that you cannot help with medical questions,
               recommend a doctor or dietitian and offer help with recipes instead.
@@ -93,6 +105,31 @@ final class ChatHarnessConstants {
                                             + "\"give me a recipe\". Omit it if the user named no number.")),
                     "required", List.of("ingredients")));
 
+    static final List<MealSlot> DEFAULT_MEALS = List.of(MealSlot.BREAKFAST, MealSlot.LUNCH, MealSlot.DINNER);
+
+    static final ToolDefinition MEAL_PLAN_TOOL = new ToolDefinition(
+            "create_meal_plan",
+            "Creates a meal plan for up to 7 days from the recipe database. Every day starts from the full daily "
+                    + "goals (nothing eaten yet); the goals, diet and allergies are known and applied automatically. "
+                    + "Returns per day the date, weekday, the recipe of each meal with its nutrition, the day's total "
+                    + "and leftOver (goal minus total, negative means above the goal). Calling it again gives "
+                    + "a different plan.",
+            Map.of("type", "object",
+                    "properties", Map.of(
+                            "start", Map.of("type", "string", "enum", List.of("today", "tomorrow"),
+                                    "description", "First day of the plan. Default tomorrow."),
+                            "days", Map.of("type", "integer", "minimum", 1,
+                                    "description", "Number of days the user asked for, e.g. 7 for a week. "
+                                            + "More than 7 gives a 7-day plan. Default 1."),
+                            "meals", Map.of("type", "array",
+                                    "items", Map.of("type", "string",
+                                            "enum", List.of("breakfast", "lunch", "dinner", "snack")),
+                                    "description", "Meals per day, only if the user names them. "
+                                            + "Default breakfast, lunch and dinner."),
+                            "ingredients", Map.of("type", "array", "items", Map.of("type", "string"),
+                                    "description", "Ingredients the user wants in the plan, in English. "
+                                            + "Optional; without them the ingredients at home are preferred."))));
+
     static final ToolDefinition NUTRITION_TOOL = new ToolDefinition(
             "calculate_nutrition",
             "Returns calories and macros for one portion and scales the ingredients. "
@@ -120,6 +157,9 @@ final class ChatHarnessConstants {
                                             "carbs", Map.of("type", "number", "description", "g"),
                                             "fat", Map.of("type", "number", "description", "g"))))),
                     "required", List.of("eaten")));
+
+    /** Alle Tools, die das Modell aufrufen darf. */
+    static final List<ToolDefinition> TOOLS = List.of(SEARCH_TOOL, NUTRITION_TOOL, REMAINING_TOOL, MEAL_PLAN_TOOL);
 
     private ChatHarnessConstants() {
     }
