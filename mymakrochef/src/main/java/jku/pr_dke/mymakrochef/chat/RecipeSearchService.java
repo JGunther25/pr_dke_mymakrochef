@@ -29,7 +29,11 @@ import java.util.stream.Collectors;
 @Service
 public class RecipeSearchService {
 
-    static final int MAX_RECIPES = 3;
+    /** So viele Rezepte liefert die Suche, wenn der Nutzer keine Anzahl nennt. */
+    static final int DEFAULT_RECIPES = 3;
+
+    /** Höchstens so viele Rezepte darf das Modell anfordern (so viele liefert auch das Retrieval). */
+    static final int MAX_RECIPES = 5;
 
     // Wörter aus der Nachricht, die bei der Suche ignoriert werden
     private static final Set<String> STOP_WORDS = Set.of(
@@ -56,7 +60,13 @@ public class RecipeSearchService {
 
     /** Suche ohne Restbudget. */
     public SearchResult search(Set<String> searchWords, Set<String> pantry, RecipeFilters filters) {
-        return search(searchWords, pantry, filters, null);
+        return search(searchWords, pantry, filters, null, DEFAULT_RECIPES);
+    }
+
+    /** Suche mit der Standardanzahl an Rezepten. */
+    public SearchResult search(Set<String> searchWords, Set<String> pantry, RecipeFilters filters,
+                               Nutrition remaining) {
+        return search(searchWords, pantry, filters, remaining, DEFAULT_RECIPES);
     }
 
     /**
@@ -65,15 +75,21 @@ public class RecipeSearchService {
      * Sortiert wird nach dem Score des Rerankers; jeder Treffer trägt Score und Begründung (AC-11.6).
      *
      * @param remaining Restbudget des Tages oder {@code null}; beeinflusst nur die Reihenfolge (AC-11.3)
+     * @param count     wie viele Rezepte der Nutzer möchte; wird auf 1 bis {@link #MAX_RECIPES} begrenzt
      */
     public SearchResult search(Set<String> searchWords, Set<String> pantry, RecipeFilters filters,
-                               Nutrition remaining) {
+                               Nutrition remaining, int count) {
         RetrievalResult result = retrievalService.searchTerms(searchWords, pantry, filters, toBudget(remaining));
         List<ScoredRecipe> hits = result.hits().stream()
-                .limit(MAX_RECIPES)
+                .limit(clampCount(count))
                 .map(hit -> new ScoredRecipe(hit.recipe(), hit.matchedTerms(), hit.score(), hit.reason()))
                 .toList();
         return new SearchResult(hits, result.outcome());
+    }
+
+    /** Begrenzt die gewünschte Anzahl auf 1 bis {@link #MAX_RECIPES}. */
+    static int clampCount(int count) {
+        return Math.clamp(count, 1, MAX_RECIPES);
     }
 
     /** Restbudget als {@link MacroBudget}; ohne einen einzigen Wert gibt es kein Budget. */

@@ -96,7 +96,11 @@ class RecipeSearchServiceTest {
         assertThat(hits).extracting(hit -> hit.recipe().getId()).containsExactly(2L);
 
         List<ScoredRecipe> eggsOnly = search.search(Set.of("egg"), Set.of(), null).hits();
-        assertThat(eggsOnly).hasSize(RecipeSearchService.MAX_RECIPES);
+        assertThat(eggsOnly).hasSize(RecipeSearchService.DEFAULT_RECIPES);
+
+        // Mit einer Anzahl kommen genau so viele, aber nie mehr als MAX_RECIPES
+        assertThat(search.search(Set.of("egg"), Set.of(), null, null, 1).hits()).hasSize(1);
+        assertThat(search.search(Set.of("egg"), Set.of(), null, null, 99).hits()).hasSize(RecipeSearchService.MAX_RECIPES);
     }
 
     @Test

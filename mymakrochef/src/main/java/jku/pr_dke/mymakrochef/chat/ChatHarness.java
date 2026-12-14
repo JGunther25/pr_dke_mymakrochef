@@ -51,8 +51,12 @@ public class ChatHarness {
 
     private static final Logger log = LoggerFactory.getLogger(ChatHarness.class);
 
-    /** Die Argumente, die das Modell an search_recipes schickt. */
-    record SearchArgs(List<String> ingredients) {}
+    /**
+     * Die Argumente, die das Modell an search_recipes schickt.
+     *
+     * @param count wie viele Rezepte der Nutzer möchte; {@code null} heißt Standardanzahl
+     */
+    record SearchArgs(List<String> ingredients, Integer count) {}
 
     private final RecipeSearchService recipeSearch;
     private final LlmClient llmClient;
@@ -99,7 +103,10 @@ public class ChatHarness {
         // Werden von den Tool-Aufrufen gefüllt
         Set<String> searchWords = new LinkedHashSet<>();
         Map<Long, ScoredRecipe> found = new LinkedHashMap<>();
-        LoopResult loop = runLoop(context, searchWords, found, new UserContext(pantryWords, filters, request.goals()));
+        // Die Rezepte der letzten Suchrunde: nur sie werden als Karten gezeigt
+        List<ScoredRecipe> shown = new ArrayList<>();
+        LoopResult loop = runLoop(context, searchWords, found, shown,
+                new UserContext(pantryWords, filters, request.goals()));
 
         List<RecipeHit> hits = found.values().stream()
                 .map(hit -> new RecipeHit(hit.recipe().getId(), hit.recipe().getName(), hit.score(), hit.rank(), hit.reason()))
@@ -110,8 +117,7 @@ public class ChatHarness {
                 loop.model(), loop.reply(), loop.error(), 0, loop.millis(),
                 loop.promptTokens(), loop.completionTokens(), context));
 
-        List<RecipeCard> cards = found.values().stream()
-                .limit(MAX_RECIPE_CARDS)
+        List<RecipeCard> cards = shown.stream()
                 .map(hit -> recipeSearch.toCard(hit.recipe(), pantryWords))
                 .toList();
         String reply = loop.reply();
@@ -131,9 +137,13 @@ public class ChatHarness {
     /**
      * Modellaufruf mit der maximalen Anzahl an Iterations festgelegt in den HarnessProperties properties.maxIterations()
      * Jede Antwort des Modells wird an den Kontext angehängt, damit die nächste Runde sie sieht.
+     * <p>
+     * {@code shown} enthält danach die Rezepte der letzten Runde, in der eine Suche Treffer hatte.
+     * Sucht das Modell später erneut (z. B. um die Suche einzugrenzen), ersetzt das die früheren Karten;
+     * mehrere Suchen in derselben Runde (z. B. "ein Rezept mit Huhn und eins mit Reis") werden zusammengeführt.
      */
     LoopResult runLoop(List<LlmMessage> context, Set<String> searchWords, Map<Long, ScoredRecipe> found,
-                       UserContext user) {
+                       List<ScoredRecipe> shown, UserContext user) {
         long start = System.nanoTime();
         Instant deadline = Instant.now().plus(properties.maxDuration());
         int iterations = 0;
@@ -167,10 +177,11 @@ public class ChatHarness {
                 // Das Modell will suchen: erst seinen Aufruf in den Kontext, dann jedes Tool ausführen
                 // und das Ergebnis anhängen. In der nächsten Runde sieht das Modell die Ergebnisse.
                 context.add(LlmMessage.toolCalls(result.toolCalls()));
+                Map<Long, ScoredRecipe> roundHits = new LinkedHashMap<>();
                 for (ToolCall call : result.toolCalls()) {
                     String toolResult;
                     try {
-                        toolResult = runTool(call, searchWords, found, user);
+                        toolResult = runTool(call, searchWords, found, roundHits, user);
                     } catch (JacksonException e) {
                         toolResult = "Error: arguments are not valid JSON";
                     } catch (RuntimeException e) {
@@ -178,6 +189,10 @@ public class ChatHarness {
                         toolResult = "Error: tool " + call.name() + " failed";
                     }
                     context.add(LlmMessage.toolResult(call.id(), toolResult));
+                }
+                if (!roundHits.isEmpty()) {
+                    shown.clear();
+                    shown.addAll(roundHits.values());
                 }
             }
         } catch (RuntimeException e) {
@@ -217,7 +232,7 @@ public class ChatHarness {
      * Die Suchwörter und gefundenen Rezepte werden für Trace und Rezeptkarten gesammelt.
      */
     private String runTool(ToolCall call, Set<String> searchWords, Map<Long, ScoredRecipe> found,
-                           UserContext user) {
+                           Map<Long, ScoredRecipe> roundHits, UserContext user) {
         if (NUTRITION_TOOL.name().equals(call.name())) {
             return runNutritionTool(call, found);
         }
@@ -237,11 +252,16 @@ public class ChatHarness {
         if (words.isEmpty()) {
             return "Error: ingredients must not be empty";
         }
+        if (args.count() != null && args.count() < 1) {
+            return "Error: count must be at least 1";
+        }
         searchWords.addAll(words);
 
-        SearchResult result = recipeSearch.search(words, user.pantry(), user.filters(), user.remaining().get());
+        int count = args.count() == null ? RecipeSearchService.DEFAULT_RECIPES : args.count();
+        SearchResult result = recipeSearch.search(words, user.pantry(), user.filters(), user.remaining().get(), count);
         List<ScoredRecipe> hits = result.hits();
         hits.forEach(hit -> found.putIfAbsent(hit.recipe().getId(), hit));
+        hits.forEach(hit -> roundHits.putIfAbsent(hit.recipe().getId(), hit));
         if (hits.isEmpty()) {
             return "{\"status\":\"NO_MATCH\",\"reason\":\"" + result.outcome() + "\"}";
         }

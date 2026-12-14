@@ -25,8 +25,12 @@ final class ChatHarnessConstants {
               contains the ingredients, suggest fewer or other ingredients in English. Reason FILTERS_EXCLUDED_ALL:
               there are recipes, but the user's diet or allergies exclude all of them; say so.
             - Do not repeat ingredient lists, amounts or steps; the cards already show them.
+            - If the user asks for a number of recipes ("a recipe", "one idea", "two dishes"), pass that number as
+              count to search_recipes. Without a number, leave count out. The app shows exactly the recipes of
+              your last search, so only talk about those.
             - Recommend the recipe that fits best and briefly explain why, for example which of the
-              user's ingredients it uses or how quick it is. Mention the other recipes in one short sentence.
+              user's ingredients it uses or how quick it is. If the search returned more than one recipe,
+              mention the others in one short sentence.
             - Write 2 to 4 warm, natural sentences. No lists, no headings, no markdown.
             - Always answer in English.
             - Never calculate or estimate nutritional values or amounts yourself. Only use numbers from the tools.
@@ -66,8 +70,6 @@ final class ChatHarnessConstants {
     static final String LIMIT_REPLY_NO_RECIPES =
             "I couldn't finish my answer in time. Please try again.";
 
-    static final int MAX_RECIPE_CARDS = 3;
-
     /** Das Tool, das das Modell aufrufen darf: die Rezeptsuche nach Zutaten. */
     static final ToolDefinition SEARCH_TOOL = new ToolDefinition(
             "search_recipes",
@@ -75,13 +77,20 @@ final class ChatHarnessConstants {
                     + "The user's diet and allergies are applied automatically. "
                     + "Recipes are ranked by search terms, ingredients at home and, after "
                     + "calculate_remaining_nutrition, by the remaining daily budget. "
-                    + "Returns up to 3 recipes, best match first, each with score and reason, "
-                    + "or a NO_MATCH status with a reason.",
+                    + "Returns up to count recipes (default 3, at most 5), best match first, each with score "
+                    + "and reason, or a NO_MATCH status with a reason.",
             Map.of("type", "object",
-                    "properties", Map.of("ingredients", Map.of(
-                            "type", "array",
-                            "items", Map.of("type", "string"),
-                            "description", "Ingredient names in English, e.g. [\"eggs\", \"spinach\"]")),
+                    "properties", Map.of(
+                            "ingredients", Map.of(
+                                    "type", "array",
+                                    "items", Map.of("type", "string"),
+                                    "description", "Ingredient names in English, e.g. [\"eggs\", \"spinach\"]"),
+                            "count", Map.of(
+                                    "type", "integer",
+                                    "minimum", 1,
+                                    "maximum", 5,
+                                    "description", "How many recipes the user asked for, e.g. 1 for "
+                                            + "\"give me a recipe\". Omit it if the user named no number.")),
                     "required", List.of("ingredients")));
 
     static final ToolDefinition NUTRITION_TOOL = new ToolDefinition(
