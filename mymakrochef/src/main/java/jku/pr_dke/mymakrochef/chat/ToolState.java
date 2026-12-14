@@ -18,8 +18,14 @@ final class ToolState {
     /** Alle Suchbegriffe, für den Trace. */
     final Set<String> searchWords = new LinkedHashSet<>();
 
-    /** Alle gefundenen Rezepte nach id; calculate_nutrition akzeptiert nur diese. */
+    /** Alle gefundenen Rezepte nach id; calculate_nutrition akzeptiert diese und die aus {@link #earlier}. */
     final Map<Long, ScoredRecipe> found = new LinkedHashMap<>();
+
+    /**
+     * Rezepte aus früheren Antworten des Chats nach id, damit Rückfragen ("wie viel Protein hat das?")
+     * ohne neue Suche gehen. Sie zählen nicht als Treffer dieser Anfrage und werden nicht als Karten gezeigt.
+     */
+    final Map<Long, ScoredRecipe> earlier = new LinkedHashMap<>();
 
     /**
      * Die Rezepte der letzten Runde, in der eine Suche Treffer hatte: nur sie werden als Karten gezeigt.

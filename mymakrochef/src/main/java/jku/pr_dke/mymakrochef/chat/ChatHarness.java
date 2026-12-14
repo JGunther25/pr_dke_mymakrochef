@@ -62,6 +62,12 @@ public class ChatHarness {
 
     private static final Logger log = LoggerFactory.getLogger(ChatHarness.class);
 
+    /** So viele frühere Nachrichten bekommt das Modell höchstens mit. */
+    static final int MAX_HISTORY = 10;
+
+    /** So viele gezeigte Rezepte pro früherer Antwort werden höchstens übernommen (ein Wochenplan hat bis zu 28). */
+    static final int MAX_RECIPES_PER_ENTRY = 30;
+
     /**
      * Die Argumente, die das Modell an search_recipes schickt.
      *
@@ -128,10 +134,14 @@ public class ChatHarness {
         RecipeFilters filters = userId == null ? null : profileFilters.forUser(userId);
         List<LlmMessage> context = new ArrayList<>();
         context.add(LlmMessage.system(SYSTEM_PROMPT));
+        List<ChatHistoryEntry> history = recentHistory(request.history());
+        history.forEach(entry -> context.add(toMessage(entry)));
         context.add(LlmMessage.user(userPrompt));
 
         // Wird von den Tool-Aufrufen gefüllt
         ToolState tools = new ToolState();
+        recipeSearch.recipesByIds(shownRecipeIds(history))
+                .forEach(recipe -> tools.earlier.put(recipe.getId(), new ScoredRecipe(recipe, 0)));
         LoopResult loop = runLoop(context, tools, new UserContext(pantryWords, filters, request.goals()));
 
         List<RecipeHit> hits = tools.found.values().stream()
@@ -227,6 +237,56 @@ public class ChatHarness {
         }
     }
 
+    /**
+     * Die letzten {@link #MAX_HISTORY} gültigen Nachrichten des Verlaufs: nur "user" und "assistant" mit Text,
+     * jeder Text gekürzt auf die maximale Nachrichtenlänge. Der Verlauf kommt vom Client, darum darf er
+     * keine System- oder Tool-Nachrichten einschleusen.
+     */
+    List<ChatHistoryEntry> recentHistory(List<ChatHistoryEntry> history) {
+        if (history == null) {
+            return List.of();
+        }
+        List<ChatHistoryEntry> valid = history.stream()
+                .filter(entry -> entry != null && entry.text() != null && !entry.text().isBlank())
+                .filter(entry -> "user".equals(entry.role()) || "assistant".equals(entry.role()))
+                .map(entry -> new ChatHistoryEntry(entry.role(), shorten(entry.text().strip()),
+                        "assistant".equals(entry.role()) && entry.recipes() != null
+                                ? entry.recipes().stream()
+                                        .filter(recipe -> recipe != null && recipe.id() != null)
+                                        .limit(MAX_RECIPES_PER_ENTRY).toList()
+                                : List.of()))
+                .toList();
+        return valid.subList(Math.max(0, valid.size() - MAX_HISTORY), valid.size());
+    }
+
+    private String shorten(String text) {
+        return text.length() <= properties.maxMessageLength() ? text : text.substring(0, properties.maxMessageLength());
+    }
+
+    /**
+     * Eine frühere Nachricht für das Modell. Bei Antworten stehen die gezeigten Rezepte mit id dabei,
+     * z. B. "Shown recipes: Egg Salad (id 12)", damit das Modell sie für calculate_nutrition verwenden kann.
+     */
+    private static LlmMessage toMessage(ChatHistoryEntry entry) {
+        if ("user".equals(entry.role())) {
+            return LlmMessage.user(entry.text());
+        }
+        if (entry.recipes().isEmpty()) {
+            return LlmMessage.assistant(entry.text());
+        }
+        String recipes = entry.recipes().stream()
+                .map(recipe -> (recipe.name() == null ? "Recipe" : recipe.name()) + " (id " + recipe.id() + ")")
+                .collect(Collectors.joining(", "));
+        return LlmMessage.assistant(entry.text() + "\nShown recipes: " + recipes);
+    }
+
+    private static Set<Long> shownRecipeIds(List<ChatHistoryEntry> history) {
+        return history.stream()
+                .flatMap(entry -> entry.recipes().stream())
+                .map(ShownRecipe::id)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
     /** Prüft die Anfrage und gibt die bereinigte Nachricht zurück; ungültige Anfragen ergeben HTTP 400. */
     private String validate(ChatRequest request) {
         if (request == null || request.message() == null || request.message().isBlank()) {
@@ -259,7 +319,7 @@ public class ChatHarness {
     private String runTool(ToolCall call, ToolState tools, Map<Long, ScoredRecipe> roundHits, UserContext user) {
         Map<Long, ScoredRecipe> found = tools.found;
         if (NUTRITION_TOOL.name().equals(call.name())) {
-            return runNutritionTool(call, found);
+            return runNutritionTool(call, found, tools.earlier);
         }
         if (MEAL_PLAN_TOOL.name().equals(call.name())) {
             return runMealPlanTool(call, tools, user);
@@ -430,16 +490,17 @@ public class ChatHarness {
         return new MealPlanView(days, plan.goals());
     }
 
-    private String runNutritionTool(ToolCall call, Map<Long, ScoredRecipe> found) {
+    private String runNutritionTool(ToolCall call, Map<Long, ScoredRecipe> found, Map<Long, ScoredRecipe> earlier) {
         NutritionArgs args = JSON.readValue(call.arguments(), NutritionArgs.class);
         int portions = args.portions() == null ? 1 : args.portions();
         if (portions < 1) {
             return "Error: portions must be at least 1";
         }
-        if (args.recipeId() == null || !found.containsKey(args.recipeId())) {
+        ScoredRecipe hit = args.recipeId() == null ? null : found.getOrDefault(args.recipeId(), earlier.get(args.recipeId()));
+        if (hit == null) {
             return "Error: unknown recipeId, call search_recipes first";
         }
-        return JSON.writeValueAsString(nutritionService.calculate(found.get(args.recipeId()).recipe(), portions));
+        return JSON.writeValueAsString(nutritionService.calculate(hit.recipe(), portions));
     }
 
     private String runRemainingTool(ToolCall call, UserContext user) {

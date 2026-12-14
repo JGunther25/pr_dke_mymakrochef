@@ -8,6 +8,7 @@ import jku.pr_dke.mymakrochef.recipe.RecipeRepository;
 import org.springframework.stereotype.Service;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -115,6 +116,11 @@ public class RetrievalService {
                 .filter(recipe -> !allergenExcluded.contains(recipe.getId()))
                 .filter(recipe -> RecipeHardFilter.matches(recipe, filters))
                 .toList();
+    }
+
+    /** Die Rezepte mit diesen ids, ohne Filter (sie wurden schon gefiltert, als sie gezeigt wurden). */
+    public List<Recipe> recipesByIds(Collection<Long> ids) {
+        return ids == null || ids.isEmpty() ? List.of() : recipeRepository.findByIdIn(ids);
     }
 
     /** Die Wörter der Nachricht ohne Füllwörter und ohne Wörter mit weniger als 3 Buchstaben. */

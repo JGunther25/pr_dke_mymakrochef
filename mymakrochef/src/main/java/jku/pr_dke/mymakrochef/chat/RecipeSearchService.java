@@ -16,6 +16,7 @@ import jku.pr_dke.mymakrochef.retrieval.RetrievalService;
 import org.springframework.stereotype.Service;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -45,6 +46,11 @@ public class RecipeSearchService {
 
     public RecipeSearchService(RetrievalService retrievalService) {
         this.retrievalService = retrievalService;
+    }
+
+    /** Die Rezepte mit diesen ids, z. B. aus früheren Antworten des Chats. */
+    public List<Recipe> recipesByIds(Collection<Long> ids) {
+        return retrievalService.recipesByIds(ids);
     }
 
     /** Die Wörter der Nachricht ohne Füllwörter und ohne Wörter mit weniger als 3 Buchstaben. */

@@ -19,6 +19,9 @@ final class ChatHarnessConstants {
 
             Rules:
             - Only talk about recipes the tool returned. Never invent recipes, ingredients or amounts.
+            - Earlier messages of this chat come before the current message. If the user refers to an earlier
+              recipe ("it", "this recipe", "the curry"), use the recipe from "Shown recipes" with its id: call
+              calculate_nutrition with that id directly, do not search again. Search again only for new recipes.
             - Search with 1 to 3 main ingredients. A recipe must contain most of the searched ingredients.
             - The search always applies the user's diet and allergies from the profile. Never ignore them
               and never suggest recipes or ingredients that break them.

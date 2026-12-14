@@ -1,7 +1,8 @@
 
 import { useState, useEffect, useRef } from 'react';
 import './App.css';
-import { sendChatMessage } from './recipeService';
+import { sendChatMessage, ChatError, MAX_MESSAGE_LENGTH } from './recipeService';
+import { loadChat, saveChat, clearChat, toHistory, GREETING } from './chatHistory';
 import Profile from './Profile';
 import SidePanel from './SidePanel';
 import RecipeCard from './RecipeCard';
@@ -73,6 +74,21 @@ const NAV_ITEMS = [
     { name: 'profile', label: 'Profile', Icon: ProfileIcon }
 ];
 
+// Beispiele, die im leeren Chat als Knöpfe erscheinen
+const EXAMPLE_PROMPTS = [
+    'What can I cook today?',
+    'Find a meal with at least 30 g protein',
+    'Plan my meals for tomorrow',
+    'Something quick with eggs'
+];
+
+// Texte für die Fehlerarten aus recipeService.js
+const CHAT_ERROR_TEXTS = {
+    invalid: `I couldn't read that message. Please keep it under ${MAX_MESSAGE_LENGTH} characters.`,
+    unavailable: 'The server had a problem answering. Please try again in a moment.',
+    network: "I can't reach the server right now. Please check your connection and try again."
+};
+
 // liest einen Wert aus dem localStorage, sonst den Startwert
 function loadSaved(key, fallback) {
     try {
@@ -83,7 +99,7 @@ function loadSaved(key, fallback) {
     }
 }
 
-function MainApp({onLogout}) {
+function MainApp({ onLogout, onSessionExpired }) {
     const [ingredients, setIngredients] = useState([]);
     const [profile, setProfile] = useState(emptyProfile);
     const [staples, setStaples] = useState([]);
@@ -116,11 +132,19 @@ function MainApp({onLogout}) {
     const [newAmount, setNewAmount] = useState('');
     const [newUnit, setNewUnit] = useState('g');
     const [editingId, setEditingId] = useState(null);
+    // Suchtext über der Vorratsliste
+    const [pantrySearch, setPantrySearch] = useState('');
 
     const [message, setMessage] = useState('');
-    const [messages, setMessages] = useState([
-        { sender: 'bot', text: 'Hi! 👋 What would you like to cook today?' }
-    ]);
+    // Der Chat übersteht ein Neuladen der Seite (localStorage), beim Abmelden wird er gelöscht
+    const [messages, setMessages] = useState(loadChat);
+
+    useEffect(() => {
+        saveChat(messages);
+    }, [messages]);
+
+    // Nur die Begrüßung: dann zeigt der Chat Beispiel-Fragen
+    const chatIsEmpty = messages.length === 1 && messages[0].text === GREETING.text;
 
     //zeigt an ob gerade auf eine Antwort gewartet wird
     const [isLoading, setIsLoading] = useState(false);
@@ -484,6 +508,31 @@ function MainApp({onLogout}) {
         }
     }
 
+    // Hakt alle übergebenen Zutaten an oder ab (z. B. alle gerade gefilterten)
+    async function setSelectedFor(items, selected) {
+        const changed = items.filter(item => item.selected !== selected);
+        if (changed.length === 0) return;
+
+        const ids = new Set(changed.map(item => item.id));
+        const previousIngredients = ingredients;
+
+        // sofort anzeigen, bei einem Fehler zurücksetzen
+        setIngredients(previous => previous.map(item =>
+            ids.has(item.id) ? { ...item, selected } : item
+        ));
+
+        try {
+            setSaveError('');
+            await Promise.all(changed.map(item =>
+                userService.updatePantryItem(item.id, toPantryItem({ ...item, selected }))
+            ));
+        } catch (error) {
+            console.error(error);
+            setIngredients(previousIngredients);
+            setSaveError('Could not update ingredients.');
+        }
+    }
+
     function changeAmount(id, value) {
 
         const amount = Number(value);
@@ -554,12 +603,23 @@ function MainApp({onLogout}) {
     }
 
 
-    async function sendMessage(event) {
+    function submitMessage(event) {
         event.preventDefault();
+        sendMessage(message);
+    }
 
-        const userMessage = message.trim();
+    function startNewChat() {
+        if (isLoading) return;
+        setMessages([GREETING]);
+    }
 
-        if (!userMessage || isLoading) return;
+    async function sendMessage(text) {
+        const userMessage = text.trim();
+
+        if (!userMessage || isLoading || userMessage.length > MAX_MESSAGE_LENGTH) return;
+
+        // Verlauf vor der neuen Nachricht, damit das Backend Rückfragen versteht
+        const history = toHistory(messages);
 
         setMessages(previous => [
             ...previous,
@@ -590,7 +650,8 @@ function MainApp({onLogout}) {
                     protein: toGoal(profile.protein),
                     carbs: toGoal(profile.carbs),
                     fat: toGoal(profile.fat)
-                }
+                },
+                history
             );
 
             // Brokkoli zwinkert kurz, dann erscheint die Antwort
@@ -607,11 +668,18 @@ function MainApp({onLogout}) {
                 }
             ]);
         } catch (error) {
+            if (error instanceof ChatError && error.kind === 'session') {
+                onSessionExpired();
+                return;
+            }
+            console.error(error);
             setMessages(previous => [
                 ...previous,
                 {
                     sender: 'bot',
-                    text: 'Sorry, something went wrong.'
+                    text: CHAT_ERROR_TEXTS[error.kind] ?? 'Sorry, something went wrong. Please try again.',
+                    // Fehlermeldungen gehen nicht als Verlauf an das Backend
+                    error: true
                 }
             ]);
         } finally {
@@ -652,6 +720,13 @@ function MainApp({onLogout}) {
         </form>
         </>
     );
+
+    // Vorratsliste gefiltert nach dem Suchtext (Teil des Namens, Groß/klein egal)
+    const searchText = pantrySearch.trim().toLowerCase();
+    const visibleIngredients = searchText
+        ? ingredients.filter(item => item.name.toLowerCase().includes(searchText))
+        : ingredients;
+    const selectedCount = ingredients.filter(item => item.selected).length;
 
     if (isDataLoading) {
         return (
@@ -710,10 +785,20 @@ function MainApp({onLogout}) {
             <main className={`layout ${layout.hidden.chat ? 'chat-hidden' : ''}`}>
                 {!layout.hidden.chat && (
                     <section className="chat">
-                        <h2>Your nutrition assistant</h2>
+                        <div className="chat-header">
+                            <h2>Your nutrition assistant</h2>
+                            <button
+                                type="button"
+                                className="new-chat-button"
+                                onClick={startNewChat}
+                                disabled={chatIsEmpty || isLoading}
+                            >
+                                New chat
+                            </button>
+                        </div>
 
 
-                        <div className="messages">
+                        <div className="messages" aria-live="polite">
                             {messages.map((item, index) => (
                                 <div key={index} className={`chat-entry ${item.sender}`}>
                                     <div className="message-row">
@@ -722,7 +807,7 @@ function MainApp({onLogout}) {
                                                 ? <BroccoliIcon size={36} />
                                                 : <ProfileIcon size={36} />}
                                         </span>
-                                        <div className={`message ${item.sender}`}>
+                                        <div className={`message ${item.sender}${item.error ? ' error' : ''}`}>
                                             {item.text}
                                         </div>
                                     </div>
@@ -741,23 +826,44 @@ function MainApp({onLogout}) {
                                 </div>
                             ))}
 
+                            {chatIsEmpty && (
+                                <div className="example-prompts">
+                                    {EXAMPLE_PROMPTS.map(prompt => (
+                                        <button
+                                            type="button"
+                                            key={prompt}
+                                            onClick={() => sendMessage(prompt)}
+                                        >
+                                            {prompt}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+
                             {isLoading && (
                                 <div className="thinking">
                                     <BroccoliIcon size={110} mode={broccoliMode} />
-                                    <p>Looking for recipes …</p>
+                                    <p>Cooking …</p>
                                 </div>
                             )}
                             <div ref={messagesEndRef} />
                         </div>
 
-                        <form className="message-form" onSubmit={sendMessage}>
+                        <form className="message-form" onSubmit={submitMessage}>
                             <input
                                 value={message}
                                 onChange={event => changeMessage(event.target.value)}
                                 placeholder="What would you like to cook today?"
+                                maxLength={MAX_MESSAGE_LENGTH}
+                                aria-describedby="message-counter"
                             />
-                            <button type="submit">Send</button>
+                            <button type="submit" disabled={isLoading || !message.trim()}>Send</button>
                         </form>
+                        {message.length > MAX_MESSAGE_LENGTH * 0.9 && (
+                            <p id="message-counter" className="message-counter">
+                                {message.length} / {MAX_MESSAGE_LENGTH}
+                            </p>
+                        )}
                     </section>
                 )}
 
@@ -781,8 +887,82 @@ function MainApp({onLogout}) {
                         }}
                     >
 
+                        <h3 className="add-heading">Add an ingredient</h3>
+
+                        <form className="pantry-form" onSubmit={addIngredient}>
+                            <IngredientInput
+                                placeholder="Ingredient, e.g. tomatoes"
+                                value={newName}
+                                onChange={setNewName}
+                                pantryItems={ingredients}
+                                required
+                            />
+
+                            <div className="amount-row">
+                                <input
+                                    type="number"
+                                    min="0.01"
+                                    step="any"
+                                    placeholder="Amount (empty = enough)"
+                                    value={newAmount}
+                                    onChange={event => setNewAmount(event.target.value)}
+                                />
+
+                                <select
+                                    value={newUnit}
+                                    onChange={event => setNewUnit(event.target.value)}
+                                >
+                                    <option value="g">g</option>
+                                    <option value="kg">kg</option>
+                                    <option value="ml">ml</option>
+                                    <option value="l">l</option>
+                                    <option value="pcs">pcs</option>
+                                </select>
+                            </div>
+
+                            <button type="submit">+ Add ingredient</button>
+                        </form>
+
+                        <div className="pantry-search">
+                            <input
+                                type="search"
+                                placeholder="Search your pantry"
+                                value={pantrySearch}
+                                onChange={event => setPantrySearch(event.target.value)}
+                                aria-label="Search your pantry"
+                            />
+                        </div>
+
+                        <div className="pantry-toolbar">
+                            <span className="pantry-count">
+                                {selectedCount} of {ingredients.length} used in chat
+                            </span>
+                            <div className="pantry-select">
+                                <button
+                                    type="button"
+                                    className="link-button"
+                                    onClick={() => setSelectedFor(visibleIngredients, true)}
+                                    disabled={visibleIngredients.every(item => item.selected)}
+                                >
+                                    {searchText ? 'Select shown' : 'Select all'}
+                                </button>
+                                <button
+                                    type="button"
+                                    className="link-button"
+                                    onClick={() => setSelectedFor(visibleIngredients, false)}
+                                    disabled={visibleIngredients.every(item => !item.selected)}
+                                >
+                                    {searchText ? 'Deselect shown' : 'Select none'}
+                                </button>
+                            </div>
+                        </div>
+
+                        {searchText && visibleIngredients.length === 0 && (
+                            <p className="pantry-empty">No ingredient matches "{pantrySearch.trim()}".</p>
+                        )}
+
                         <div className="ingredient-list">
-                            {ingredients.map(item => (
+                            {visibleIngredients.map(item => (
                                 <div className="ingredient" key={item.id}>
                                     <input
                                         type="checkbox"
@@ -850,42 +1030,6 @@ function MainApp({onLogout}) {
                             ))}
                         </div>
 
-                        <h3 className="add-heading">Add another ingredient</h3>
-
-                        <form className="pantry-form" onSubmit={addIngredient}>
-                            <IngredientInput
-                                placeholder="Ingredient, e.g. tomatoes"
-                                value={newName}
-                                onChange={setNewName}
-                                pantryItems={ingredients}
-                                required
-                            />
-
-                            <div className="amount-row">
-                                <input
-                                    type="number"
-                                    min="0.01"
-                                    step="any"
-                                    placeholder="Amount (empty = enough)"
-                                    value={newAmount}
-                                    onChange={event => setNewAmount(event.target.value)}
-                                />
-
-                                <select
-                                    value={newUnit}
-                                    onChange={event => setNewUnit(event.target.value)}
-                                >
-                                    <option value="g">g</option>
-                                    <option value="kg">kg</option>
-                                    <option value="ml">ml</option>
-                                    <option value="l">l</option>
-                                    <option value="pcs">pcs</option>
-                                </select>
-                            </div>
-
-                            <button type="submit">+ Add ingredient</button>
-                        </form>
-
                         <button
                             type="button"
                             className="clear-button"
@@ -946,12 +1090,25 @@ function App() {
             setSessionError('');
             await authService.logout();
 
+            clearChat();
             setAuthenticated(false);
 
         } catch (error) {
             console.error(error);
             setSessionError('Logout failed. Please try again.');
         }
+    }
+
+    // Die Sitzung ist abgelaufen: zurück zur Anmeldung, der Chat wird wie beim Abmelden gelöscht
+    function handleSessionExpired() {
+        clearChat();
+        setSessionError('Your session has expired. Please log in again.');
+        setAuthenticated(false);
+    }
+
+    function handleLogin(value) {
+        setSessionError('');
+        setAuthenticated(value);
     }
 
     if (checkingSession) {
@@ -963,7 +1120,14 @@ function App() {
     }
 
     if (!authenticated) {
-        return <Login onLogin={setAuthenticated} />;
+        return (
+            <>
+                {sessionError && (
+                    <p role="alert" className="session-error">{sessionError}</p>
+                )}
+                <Login onLogin={handleLogin} />
+            </>
+        );
     }
 
     return (
@@ -974,6 +1138,7 @@ function App() {
 
             <MainApp
                 onLogout={handleLogout}
+                onSessionExpired={handleSessionExpired}
             />
         </>
     );
