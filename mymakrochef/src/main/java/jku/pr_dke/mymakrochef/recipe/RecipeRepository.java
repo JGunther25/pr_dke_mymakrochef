@@ -4,6 +4,7 @@ import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -15,4 +16,11 @@ public interface RecipeRepository extends JpaRepository<Recipe, Long> {
     @EntityGraph(attributePaths = "ingredients")
     @Query("select r from Recipe r")
     List<Recipe> findAllWithIngredients();
+
+    /**
+     * Die Rezepte mit diesen IDs samt Zutatenzeilen und Zutaten, in beliebiger Reihenfolge (hybride Suche, #11).
+     * "ingredients.ingredient" muss im Graph stehen, sonst behandelt Hibernate die Zutat als lazy.
+     */
+    @EntityGraph(attributePaths = {"ingredients", "ingredients.ingredient"})
+    List<Recipe> findByIdIn(Collection<Long> ids);
 }

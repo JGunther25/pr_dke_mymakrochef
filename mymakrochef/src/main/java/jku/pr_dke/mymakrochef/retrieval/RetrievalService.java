@@ -5,7 +5,10 @@ import jku.pr_dke.mymakrochef.recipe.RecipeFilters;
 import jku.pr_dke.mymakrochef.recipe.RecipeHardFilter;
 import jku.pr_dke.mymakrochef.recipe.RecipeRelevance;
 import jku.pr_dke.mymakrochef.recipe.RecipeRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -21,8 +24,13 @@ import java.util.stream.Collectors;
  * 3. die übrigen mit dem {@link RecipeReranker} bewerten, sortieren und begrenzen.
  * Bewertet wird erst nach den Filtern, deshalb kann der Score keinen Filter aufheben.
  * Filter werden nie gelockert; ein leeres Ergebnis wird über {@link RetrievalOutcome} begründet.
+ * <p>
+ * Eine Suche läuft in einer lesenden Transaktion: Zutaten und Tags der Rezepte werden erst beim Prüfen
+ * nachgeladen. Ohne Transaktion klappt das nur innerhalb einer HTTP-Anfrage (Open Session in View), nicht
+ * z. B. in einem Evaluationslauf oder Test ohne Web-Kontext.
  */
 @Service
+@Transactional(readOnly = true)
 public class RetrievalService {
 
     static final int MAX_RESULTS = 5;
@@ -34,12 +42,30 @@ public class RetrievalService {
             "that", "this", "about", "any", "give", "show", "find", "like", "would", "could",
             "how", "looking", "today", "tonight", "use", "recommend", "suggest", "suggestion");
 
-    private final RecipeRepository recipeRepository;
+    private final RecipeCandidateSource candidateSource;
     private final RecipeAllergenLookup allergenLookup;
+    private final Double maxSemanticDistance;
 
-    public RetrievalService(RecipeRepository recipeRepository, RecipeAllergenLookup allergenLookup) {
-        this.recipeRepository = recipeRepository;
+    /**
+     * Für die Anwendung: Kandidaten aus der hybriden Suche (#11).
+     *
+     * @param maxSemanticDistance Rezepte aus der Vektorsuche mit höchstens diesem Kosinus-Abstand gelten auch
+     *                            ohne 60 % Wortabdeckung als relevant; {@code null} schaltet das aus (Standard,
+     *                            bis der Wert mit dem Golden Dataset kalibriert ist)
+     */
+    @Autowired
+    public RetrievalService(RecipeCandidateSource candidateSource, RecipeAllergenLookup allergenLookup,
+                            @Value("${retrieval.semantic.max-distance:#{null}}") Double maxSemanticDistance) {
+        this.candidateSource = candidateSource;
         this.allergenLookup = allergenLookup;
+        this.maxSemanticDistance = maxSemanticDistance;
+    }
+
+    /** Ohne Datenbanksuche: alle Rezepte als Kandidaten, Filter nur in Java (Tests, Vergleich in US-17). */
+    public RetrievalService(RecipeRepository recipeRepository, RecipeAllergenLookup allergenLookup) {
+        this((terms, filters) -> recipeRepository.findAllWithIngredients().stream()
+                .map(recipe -> new RecipeCandidate(recipe, null))
+                .toList(), allergenLookup, null);
     }
 
     /**
@@ -57,8 +83,8 @@ public class RetrievalService {
      * Suche mit fertigen Suchbegriffen, z. B. den Zutaten, die das Modell an das Tool search_recipes übergibt.
      * Die Begriffe werden nicht in Einzelwörter zerlegt: "chicken breast" bleibt eine Wortgruppe.
      * <p>
-     * Lädt derzeit alle Rezepte (inzwischen rund 2.000) mit ihren Zutaten in einer Abfrage und prüft sie im
-     * Speicher. Mit der hybriden Suche (#11) wandert die Suche in die Datenbank; Aufrufer merken davon nichts.
+     * Die Kandidaten kommen aus der hybriden Suche (Volltext + Vektor + RRF, #11); danach folgen
+     * Relevanzschwelle, harte Filter und Reranking wie bisher.
      *
      * @param terms   Suchbegriffe; leere Begriffe werden ignoriert
      * @param pantry  Vorratszutaten für die Bewertung; {@code null} oder leer heißt kein Vorrat
@@ -73,10 +99,9 @@ public class RetrievalService {
             return new RetrievalResult(List.of(), RetrievalOutcome.NO_SEARCH_TERMS, List.of());
         }
 
-        List<Recipe> relevant = recipeRepository.findAllWithIngredients().stream()
-                .filter(recipe -> RecipeRelevance.isRelevant(recipe, searchTerms))
-                .toList();
-        // Allergene werden nur abgefragt, wenn es relevante Rezepte und Allergenfilter gibt
+        List<Recipe> relevant = relevant(candidateSource.candidates(searchTerms, filters), searchTerms);
+        // Allergene werden nur abgefragt, wenn es relevante Rezepte und Allergenfilter gibt. Die hybride Suche
+        // filtert schon im SQL; die zweite Prüfung hier schützt vor Fehlern in einer der beiden Stellen (AC-09.1).
         Set<Long> allergenExcluded = relevant.isEmpty() || filters == null
                 ? Set.of()
                 : allergenLookup.recipeIdsToExclude(filters.allergens());
@@ -91,12 +116,39 @@ public class RetrievalService {
         RetrievalOutcome outcome;
         if (!hits.isEmpty()) {
             outcome = RetrievalOutcome.FOUND;
-        } else if (relevant.isEmpty()) {
-            outcome = RetrievalOutcome.NOT_RELEVANT;
-        } else {
+        } else if (!relevant.isEmpty() || filtersExcludedAll(searchTerms, filters)) {
             outcome = RetrievalOutcome.FILTERS_EXCLUDED_ALL;
+        } else {
+            outcome = RetrievalOutcome.NOT_RELEVANT;
         }
         return new RetrievalResult(hits, outcome, List.copyOf(searchTerms));
+    }
+
+    /**
+     * Relevanzschwelle (AC-12.2): mindestens 60 % der Suchbegriffe in den Zutaten, oder, wenn eingeschaltet,
+     * ein Treffer der Vektorsuche mit höchstens {@code maxSemanticDistance} Abstand. Reihenfolge bleibt.
+     */
+    private List<Recipe> relevant(List<RecipeCandidate> candidates, Set<String> searchTerms) {
+        return candidates.stream()
+                .filter(candidate -> RecipeRelevance.isRelevant(candidate.recipe(), searchTerms)
+                        || (maxSemanticDistance != null && candidate.distance() != null
+                            && candidate.distance() <= maxSemanticDistance))
+                .map(RecipeCandidate::recipe)
+                .toList();
+    }
+
+    /**
+     * Nur für den Grund bei leerem Ergebnis: Filtert die Quelle schon im SQL, sieht man an den Kandidaten nicht,
+     * ob es ohne Filter relevante Rezepte gäbe. Dann wird einmal ohne Filter gesucht. Diese Treffer werden
+     * nie zurückgegeben, die Filter also nicht gelockert (AC-12.4).
+     */
+    private boolean filtersExcludedAll(Set<String> searchTerms, RecipeFilters filters) {
+        if (filters == null || (filters.diet() == null && filters.calories() == null && filters.protein() == null
+                && filters.carbs() == null && filters.fat() == null && filters.maxMinutes() == null
+                && filters.allergens().isEmpty())) {
+            return false;
+        }
+        return !relevant(candidateSource.candidates(searchTerms, null), searchTerms).isEmpty();
     }
 
     /** Die Wörter der Nachricht ohne Füllwörter und ohne Wörter mit weniger als 3 Buchstaben. */
