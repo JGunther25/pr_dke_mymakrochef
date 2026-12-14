@@ -20,6 +20,7 @@ import jku.pr_dke.mymakrochef.nutrition.NutritionService;
 import jku.pr_dke.mymakrochef.nutrition.RemainingArgs;
 import jku.pr_dke.mymakrochef.recipe.RecipeFilters;
 import jku.pr_dke.mymakrochef.retrieval.ProfileFilters;
+import jku.pr_dke.mymakrochef.retrieval.RetrievalOutcome;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -38,6 +39,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -63,9 +65,17 @@ public class ChatHarness {
     /**
      * Die Argumente, die das Modell an search_recipes schickt.
      *
+     * minProtein bis maxMinutes sind Grenzen pro Portion aus der Nachricht, {@code null} heißt keine Grenze.
+     *
      * @param count wie viele Rezepte der Nutzer möchte; {@code null} heißt Standardanzahl
      */
-    record SearchArgs(List<String> ingredients, Integer count) {}
+    record SearchArgs(List<String> ingredients, Integer count, Double minProtein, Double maxCalories,
+                      Double maxCarbs, Double maxFat, Integer maxMinutes) {
+
+        SearchLimits limits() {
+            return new SearchLimits(minProtein, maxCalories, maxCarbs, maxFat, maxMinutes);
+        }
+    }
 
     /**
      * Die Argumente, die das Modell an create_meal_plan schickt.
@@ -273,10 +283,22 @@ public class ChatHarness {
         if (args.count() != null && args.count() < 1) {
             return "Error: count must be at least 1";
         }
+        SearchLimits limits = args.limits();
+        Optional<String> invalid = limits.invalidField();
+        if (invalid.isPresent()) {
+            return "Error: " + invalid.get() + " must not be negative";
+        }
         tools.searchWords.addAll(words);
+        // Grenzen aus der Nachricht verschärfen die Profilfilter, Diät und Allergene bleiben immer
+        Optional<RecipeFilters> filters = limits.isEmpty() ? Optional.ofNullable(user.filters())
+                : limits.applyTo(user.filters());
+        if (!limits.isEmpty() && filters.isEmpty()) {
+            return "{\"status\":\"NO_MATCH\",\"reason\":\"" + RetrievalOutcome.FILTERS_EXCLUDED_ALL + "\"}";
+        }
 
         int count = args.count() == null ? RecipeSearchService.DEFAULT_RECIPES : args.count();
-        SearchResult result = recipeSearch.search(words, user.pantry(), user.filters(), user.remaining().get(), count);
+        SearchResult result = recipeSearch.search(words, user.pantry(), filters.orElse(null),
+                user.remaining().get(), count);
         List<ScoredRecipe> hits = result.hits();
         hits.forEach(hit -> found.putIfAbsent(hit.recipe().getId(), hit));
         hits.forEach(hit -> roundHits.putIfAbsent(hit.recipe().getId(), hit));

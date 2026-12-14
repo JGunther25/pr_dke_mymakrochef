@@ -24,11 +24,18 @@ final class ChatHarnessConstants {
               and never suggest recipes or ingredients that break them.
             - If search_recipes returns status NO_MATCH, no recipe is shown. Reason NOT_RELEVANT: no recipe
               contains the ingredients, suggest fewer or other ingredients in English. Reason FILTERS_EXCLUDED_ALL:
-              there are recipes, but the user's diet or allergies exclude all of them; say so.
+              there are recipes, but the user's diet, allergies or the limits you passed exclude all of them; say
+              which and suggest relaxing a limit.
             - Do not repeat ingredient lists, amounts or steps; the cards already show them.
-            - If the user asks for a number of recipes ("a recipe", "one idea", "two dishes"), pass that number as
-              count to search_recipes. Without a number, leave count out. The app shows exactly the recipes of
-              your last search, so only talk about those.
+            - If the user asks for one recipe, pass count 1 to search_recipes. "a", "an", "one" or a singular noun
+              mean one: "a recipe", "a meal", "find a meal", "a dish", "one idea", "something to cook", "what should
+              I eat". For other numbers pass that number ("two dishes" = 2). Only plural words without a number
+              ("recipes", "ideas", "some meals") leave count out. The app shows exactly the recipes of your last
+              search, so only talk about those.
+            - If the user names limits per portion, pass them to search_recipes: "at least 30 g protein" =
+              minProtein 30, "under 500 kcal" = maxCalories 500, "low carb under 20 g" = maxCarbs 20, "less than
+              15 g fat" = maxFat 15, "in 20 minutes" = maxMinutes 20, "quick" or "something fast" = maxMinutes 30.
+              Recipes outside the limits are never returned. Never add limits the user did not ask for.
             - Recommend the recipe that fits best and briefly explain why, for example which of the
               user's ingredients it uses or how quick it is. If the search returned more than one recipe,
               mention the others in one short sentence.
@@ -82,6 +89,11 @@ final class ChatHarnessConstants {
     static final String LIMIT_REPLY_NO_RECIPES =
             "I couldn't finish my answer in time. Please try again.";
 
+    /** Schema einer optionalen Grenze pro Portion für search_recipes. */
+    private static Map<String, Object> limit(String type, String description) {
+        return Map.of("type", type, "minimum", 0, "description", description);
+    }
+
     /** Das Tool, das das Modell aufrufen darf: die Rezeptsuche nach Zutaten. */
     static final ToolDefinition SEARCH_TOOL = new ToolDefinition(
             "search_recipes",
@@ -89,6 +101,8 @@ final class ChatHarnessConstants {
                     + "The user's diet and allergies are applied automatically. "
                     + "Recipes are ranked by search terms, ingredients at home and, after "
                     + "calculate_remaining_nutrition, by the remaining daily budget. "
+                    + "Optional limits per portion (minProtein, maxCalories, maxCarbs, maxFat, maxMinutes) "
+                    + "exclude every recipe outside them. "
                     + "Returns up to count recipes (default 3, at most 5), best match first, each with score "
                     + "and reason, or a NO_MATCH status with a reason.",
             Map.of("type", "object",
@@ -102,7 +116,15 @@ final class ChatHarnessConstants {
                                     "minimum", 1,
                                     "maximum", 5,
                                     "description", "How many recipes the user asked for, e.g. 1 for "
-                                            + "\"give me a recipe\". Omit it if the user named no number.")),
+                                            + "\"give me a recipe\" or \"find a meal\". Omit it only for plural "
+                                            + "requests without a number."),
+                            "minProtein", limit("number", "Minimum protein in g per portion, e.g. 30 for "
+                                    + "\"at least 30 g protein\". Only if the user asked for it."),
+                            "maxCalories", limit("number", "Maximum kcal per portion. Only if the user asked for it."),
+                            "maxCarbs", limit("number", "Maximum carbs in g per portion. Only if the user asked for it."),
+                            "maxFat", limit("number", "Maximum fat in g per portion. Only if the user asked for it."),
+                            "maxMinutes", limit("integer", "Maximum total time in minutes, 30 for \"quick\". "
+                                    + "Only if the user asked for it.")),
                     "required", List.of("ingredients")));
 
     static final List<MealSlot> DEFAULT_MEALS = List.of(MealSlot.BREAKFAST, MealSlot.LUNCH, MealSlot.DINNER);

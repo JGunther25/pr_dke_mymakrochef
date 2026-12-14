@@ -686,6 +686,88 @@ class ChatHarnessTest {
         assertThat(ChatHarnessConstants.SEARCH_TOOL.parameters().toString()).contains("count");
     }
 
+    @Test
+    void promptTreatsASingularMealAsCountOne() {
+        assertThat(ChatHarnessConstants.SYSTEM_PROMPT).contains("\"find a meal\"").contains("pass count 1");
+    }
+
+    // ---- Grenzen pro Portion aus der Nachricht ----
+
+    @Test
+    void searchToolOffersLimitsPerPortion() {
+        assertThat(ChatHarnessConstants.SEARCH_TOOL.parameters().toString())
+                .contains("minProtein", "maxCalories", "maxCarbs", "maxFat", "maxMinutes");
+    }
+
+    @Test
+    void limitsFromTheModelBecomeFiltersOfTheSearch() {
+        when(recipeSearch.search(anySet(), anySet(), any(), any(), anyInt())).thenReturn(found(new ScoredRecipe(recipe, 1)));
+        modelAnswers(toolCall(new ToolCall("call_1", "search_recipes",
+                        "{\"ingredients\":[\"ground beef\"],\"count\":1,\"minProtein\":30,\"maxMinutes\":45}")),
+                answer("Done."));
+
+        harness(6).handle(request("find a meal with at least 30 g protein"), null);
+
+        verify(recipeSearch).search(eq(Set.of("ground beef")), anySet(),
+                eq(new RecipeFilters(null, null, new RecipeFilters.Range(30.0, null), null, null, 45, Set.of())),
+                isNull(), eq(1));
+    }
+
+    @Test
+    void limitsTightenTheProfileButKeepDietAndAllergens() {
+        UUID userId = UUID.randomUUID();
+        when(profileFilters.forUser(userId)).thenReturn(new RecipeFilters(RecipeFilters.Diet.VEGAN,
+                new RecipeFilters.Range(null, 800.0), new RecipeFilters.Range(20.0, null), null, null, 60,
+                Set.of("peanuts")));
+        when(recipeSearch.search(anySet(), anySet(), any(), any(), anyInt())).thenReturn(found(new ScoredRecipe(recipe, 1)));
+        modelAnswers(toolCall(new ToolCall("call_1", "search_recipes",
+                        "{\"ingredients\":[\"tofu\"],\"minProtein\":40,\"maxCalories\":900,\"maxMinutes\":30}")),
+                answer("Done."));
+
+        harness(6).handle(request("vegan, at least 40 g protein, quick"), userId);
+
+        // höhere Untergrenze, niedrigere Obergrenze gewinnt; Diät und Allergene bleiben
+        verify(recipeSearch).search(anySet(), anySet(), eq(new RecipeFilters(RecipeFilters.Diet.VEGAN,
+                new RecipeFilters.Range(null, 800.0), new RecipeFilters.Range(40.0, null), null, null, 30,
+                Set.of("peanuts"))), isNull(), eq(3));
+    }
+
+    @Test
+    void contradictingLimitsGiveNoMatchWithoutSearching() {
+        UUID userId = UUID.randomUUID();
+        when(profileFilters.forUser(userId)).thenReturn(new RecipeFilters(null, null,
+                new RecipeFilters.Range(null, 20.0), null, null, null, Set.of()));
+        modelAnswers(toolCall(new ToolCall("call_1", "search_recipes",
+                "{\"ingredients\":[\"beef\"],\"minProtein\":30}")), answer("Done."));
+
+        harness(6).handle(request("at least 30 g protein"), userId);
+
+        assertThat(sentContexts.get(1).get(3).content())
+                .isEqualTo("{\"status\":\"NO_MATCH\",\"reason\":\"FILTERS_EXCLUDED_ALL\"}");
+        verify(recipeSearch, never()).search(anySet(), anySet(), any(), any(), anyInt());
+    }
+
+    @Test
+    void negativeLimitIsReportedToTheModel() {
+        modelAnswers(toolCall(new ToolCall("call_1", "search_recipes",
+                "{\"ingredients\":[\"eggs\"],\"maxCalories\":-5}")), answer("Done."));
+
+        harness(6).handle(request("eggs"));
+
+        assertThat(sentContexts.get(1).get(3).content()).isEqualTo("Error: maxCalories must not be negative");
+        verify(recipeSearch, never()).search(anySet(), anySet(), any(), any(), anyInt());
+    }
+
+    @Test
+    void withoutLimitsTheProfileFiltersAreUsedUnchanged() {
+        when(recipeSearch.search(anySet(), anySet(), any(), any(), anyInt())).thenReturn(found(new ScoredRecipe(recipe, 1)));
+        modelAnswers(toolCall(SEARCH_EGGS), answer("Done."));
+
+        harness(6).handle(request("eggs"), null);
+
+        verify(recipeSearch).search(anySet(), anySet(), isNull(), isNull(), eq(3));
+    }
+
     // ---- Essensplan ----
 
     private MealPlan onePlannedDay(LocalDate date) {
