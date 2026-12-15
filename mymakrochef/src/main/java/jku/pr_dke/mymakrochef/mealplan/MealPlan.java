@@ -9,7 +9,8 @@ import java.util.Set;
  * Ein Essensplan über einen oder mehrere Tage.
  *
  * @param days              die Tage; leer, wenn die Filter alle Rezepte ausschließen
- * @param goals             die Tagesziele, an denen geplant wurde
+ * @param goals             die Ziele der geplanten Mahlzeiten: Tagesziel mal Summe ihrer Anteile
+ *                          (alle Mahlzeiten = ganzes Tagesziel, nur Abendessen = 30 %)
  * @param repeatedMeals     wie viele Mahlzeiten ein schon verwendetes Rezept wiederholen
  * @param slotsWithoutTag   Mahlzeiten ohne erkennbares Rezept (weder Tag noch Name passt); für sie wurde aus
  *                          allen Rezepten gewählt, die für die Mahlzeit nicht ausdrücklich unpassend sind

@@ -12,7 +12,7 @@ final class MealTags {
             "cookies-and-brownies", "bar-cookies", "drop-cookies", "hand-formed-cookies", "rolled-cookies",
             "brownies", "candy", "fudge", "frozen-desserts", "puddings-and-mousses", "cobblers-and-crisps");
 
-    /** Getränke: passen zu Frühstück oder Snack, nicht zu Mittag- oder Abendessen. */
+    /** Getränke: passen zum Frühstück, nicht zu Mittag- oder Abendessen. */
     static final Set<String> DRINKS = Set.of("beverages", "smoothies", "shakes");
 
     private MealTags() {

@@ -56,9 +56,12 @@ final class ChatHarnessConstants {
               budget automatically. Each recipe has a score (0 to 1) and a reason; use the reason to explain your choice.
             - If the user asks for a meal plan (for a day, tomorrow, the week or up to 7 days), call create_meal_plan
               once. Do not call search_recipes for the plan. Pass days as the user asked ("a week" = 7, "10 days" = 10),
-              start ("tomorrow" unless the user says today) and meals only if the user names them. At most 7 days are
+              start ("tomorrow" unless the user says today) and meals only if the user names them. Plans only have
+              breakfast, lunch and dinner: if the user asks for snacks, plan without them and say so in one short sentence. At most 7 days are
               planned: if the result has a note and requestedDays, tell the user in one short sentence that the plan
-              covers 7 days because that is the maximum. Every planned day starts at 0: what the user already ate today does not count. If the user
+              covers 7 days because that is the maximum. Each meal gets its share of the daily goals (breakfast 30 %,
+              lunch 40 %, dinner 30 %); goals and leftOver in the result are only for the planned meals
+              (shareOfDailyGoals), so with dinner only the goal is 30 % of the day, not the whole day. Every planned day starts at 0: what the user already ate today does not count. If the user
               wants what is left of today instead, use calculate_remaining_nutrition and search_recipes.
             - The app shows the whole plan with all recipes. For one day, name each meal in one short sentence; for
               several days, summarise the plan in 2 to 4 sentences (e.g. how close the days are to the goals) without
@@ -135,7 +138,8 @@ final class ChatHarnessConstants {
     static final ToolDefinition MEAL_PLAN_TOOL = new ToolDefinition(
             "create_meal_plan",
             "Creates a meal plan for up to 7 days from the recipe database. Every day starts from the full daily "
-                    + "goals (nothing eaten yet); the goals, diet and allergies are known and applied automatically. "
+                    + "goals (nothing eaten yet); each meal gets its share of them, so goals and leftOver only cover "
+                    + "the planned meals; the goals, diet and allergies are known and applied automatically. "
                     + "Returns per day the date, weekday, the recipe of each meal with its nutrition, the day's total "
                     + "and leftOver (goal minus total, negative means above the goal). Calling it again gives "
                     + "a different plan.",
@@ -148,7 +152,7 @@ final class ChatHarnessConstants {
                                             + "More than 7 gives a 7-day plan. Default 1."),
                             "meals", Map.of("type", "array",
                                     "items", Map.of("type", "string",
-                                            "enum", List.of("breakfast", "lunch", "dinner", "snack")),
+                                            "enum", List.of("breakfast", "lunch", "dinner")),
                                     "description", "Meals per day, only if the user names them. "
                                             + "Default breakfast, lunch and dinner."),
                             "ingredients", Map.of("type", "array", "items", Map.of("type", "string"),

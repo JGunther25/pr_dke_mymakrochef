@@ -404,7 +404,7 @@ public class ChatHarness {
             for (String label : args.meals()) {
                 MealSlot slot = MealSlot.fromLabel(label);
                 if (slot == null) {
-                    return "Error: unknown meal " + label + ", use breakfast, lunch, dinner or snack";
+                    return "Error: unknown meal " + label + ", use breakfast, lunch or dinner";
                 }
                 if (!meals.contains(slot)) {
                     meals.add(slot);
@@ -471,10 +471,16 @@ public class ChatHarness {
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("goals", plan.goals());
+        result.put("shareOfDailyGoals", Math.round(MealPlanService.shareOfDay(meals(plan)) * 100) + "%");
         result.put("days", days);
         result.put("repeatedMeals", plan.repeatedMeals());
         result.put("mealsWithoutMatchingTag", plan.slotsWithoutTag().stream().map(MealSlot::label).toList());
         return result;
+    }
+
+    /** Die geplanten Mahlzeiten, wie sie an jedem Tag vorkommen. */
+    private static List<MealSlot> meals(MealPlan plan) {
+        return plan.days().getFirst().meals().stream().map(PlannedMeal::slot).toList();
     }
 
     /** Der Plan fürs Frontend, mit vollständigen Rezeptkarten. */
