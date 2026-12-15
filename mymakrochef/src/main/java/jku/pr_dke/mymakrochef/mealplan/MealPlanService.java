@@ -24,8 +24,9 @@ import java.util.stream.Collectors;
 /**
  * Erstellt einen Essensplan für 1 bis 7 Tage aus den Rezepten, die die Profilfilter erlauben.
  * <p>
- * Jeder Tag startet beim vollen Tagesziel. Das Ziel wird nach {@link MealSlot#share()} auf die Mahlzeiten
- * verteilt. Pro Mahlzeit wird das Rezept gewählt, das dem Ziel der Mahlzeit am nächsten kommt; was übrig
+ * Jeder Tag startet beim vollen Tagesziel der geplanten Mahlzeiten: Jede Mahlzeit bekommt ihren
+ * {@link MealSlot#share()} am Tagesziel, auch wenn nicht alle Mahlzeiten geplant werden (nur Abendessen = 30 %
+ * des Tagesziels, nicht das ganze). Pro Mahlzeit wird das Rezept gewählt, das dem Ziel der Mahlzeit am nächsten kommt; was übrig
  * bleibt (oder fehlt), wandert in die nächsten Mahlzeiten des Tages. Damit "noch ein Plan" einen anderen Plan
  * ergibt, wird zufällig unter den {@link #PICK_FROM} besten Kandidaten gewählt.
  * <p>
@@ -66,7 +67,7 @@ public class MealPlanService {
 
     public MealPlan plan(MealPlanRequest request) {
         List<Recipe> allowed = retrievalService.allowedRecipes(request.filters());
-        Nutrition goals = request.goals();
+        Nutrition goals = scale(request.goals(), shareOfDay(request.meals()));
         if (allowed.isEmpty()) {
             return new MealPlan(List.of(), goals, 0, Set.of());
         }
@@ -225,6 +226,21 @@ public class MealPlanService {
     static Nutrition nutritionOf(Recipe recipe) {
         return new Nutrition(orZero(recipe.getCalories()), orZero(recipe.getProtein()),
                 orZero(recipe.getCarbs()), orZero(recipe.getFat()));
+    }
+
+    /** Summe der Anteile der Mahlzeiten am Tagesziel; 1.0, wenn alle Mahlzeiten geplant werden. */
+    public static double shareOfDay(List<MealSlot> meals) {
+        return meals.stream().mapToDouble(MealSlot::share).sum();
+    }
+
+    /** Die Ziele mal {@code factor}, gerundet; fehlende Ziele bleiben {@code null}. */
+    static Nutrition scale(Nutrition goals, double factor) {
+        return new Nutrition(scale(goals.calories(), factor), scale(goals.protein(), factor),
+                scale(goals.carbs(), factor), scale(goals.fat(), factor));
+    }
+
+    private static Double scale(Double value, double factor) {
+        return value == null ? null : round(value * factor);
     }
 
     private static Nutrition add(Nutrition a, Nutrition b) {

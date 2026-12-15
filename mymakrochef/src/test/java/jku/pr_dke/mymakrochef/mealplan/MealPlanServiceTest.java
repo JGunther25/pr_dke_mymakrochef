@@ -103,8 +103,30 @@ class MealPlanServiceTest {
     }
 
     @Test
+    void dinnerOnlyAimsAtItsShareOfTheDayNotTheWholeDay() {
+        // Nur Abendessen: 30 % von 2000 kcal = 600 kcal, nicht 2000 kcal
+        Recipe normal = recipe(1, 620, "main-dish");
+        Recipe huge = recipe(2, 1900, "main-dish");
+
+        MealPlan plan = service(ALWAYS_BEST, normal, huge).plan(request(3, List.of(MealSlot.DINNER)));
+
+        assertThat(plan.goals().calories()).isEqualTo(600.0);
+        assertThat(plan.days().getFirst().meals().getFirst().recipe()).isSameAs(normal);
+        assertThat(plan.days().getFirst().leftOver().calories()).isEqualTo(-20.0);
+    }
+
+    @Test
+    void goalsCoverTheShareOfThePlannedMeals() {
+        Nutrition goals = new Nutrition(2000.0, 150.0, null, 70.0);
+
+        assertThat(MealPlanService.shareOfDay(THREE_MEALS)).isCloseTo(1.0, org.assertj.core.data.Offset.offset(1e-9));
+        assertThat(MealPlanService.scale(goals, MealPlanService.shareOfDay(List.of(MealSlot.LUNCH, MealSlot.DINNER))))
+                .isEqualTo(new Nutrition(1400.0, 105.0, null, 49.0));
+    }
+
+    @Test
     void closestRecipeToTheMealTargetWins() {
-        // Frühstück bekommt 25 / 90 von 2000 kcal = 555,6 kcal; zu wenig wird genauso bestraft wie zu viel
+        // Frühstück bekommt 30 % von 2000 kcal = 600 kcal; zu wenig wird genauso bestraft wie zu viel
         Recipe tiny = recipe(1, 100, "breakfast");
         Recipe close = recipe(2, 560, "breakfast");
         Recipe huge = recipe(3, 1500, "breakfast");
@@ -136,8 +158,8 @@ class MealPlanServiceTest {
 
         Nutrition lunch = MealPlanService.target(afterBigBreakfast, GOALS, THREE_MEALS, 1);
 
-        // 1000 kcal übrig, verteilt auf Mittag (35) und Abend (30)
-        assertThat(lunch.calories()).isCloseTo(1000 * 35 / 65.0, org.assertj.core.data.Offset.offset(0.01));
+        // 1000 kcal übrig, verteilt auf Mittag (40) und Abend (30)
+        assertThat(lunch.calories()).isCloseTo(1000 * 40 / 70.0, org.assertj.core.data.Offset.offset(0.01));
         assertThat(lunch.protein()).isNull();
     }
 
@@ -207,9 +229,9 @@ class MealPlanServiceTest {
     @Test
     void mealWithoutTaggedRecipesFallsBackToAllRecipes() {
         MealPlan plan = service(ALWAYS_BEST, recipe(1, 500, "breakfast"), recipe(2, 200, null))
-                .plan(request(1, List.of(MealSlot.BREAKFAST, MealSlot.SNACK)));
+                .plan(request(1, List.of(MealSlot.BREAKFAST, MealSlot.LUNCH)));
 
-        assertThat(plan.slotsWithoutTag()).containsExactly(MealSlot.SNACK);
+        assertThat(plan.slotsWithoutTag()).containsExactly(MealSlot.LUNCH);
         assertThat(plan.days().getFirst().meals()).hasSize(2);
     }
 
@@ -259,22 +281,20 @@ class MealPlanServiceTest {
     }
 
     @Test
-    void lunchDinnerAndSnackUseTheirTagsAndNames() {
+    void lunchAndDinnerUseTheirTagsAndNames() {
         assertThat(MealPlanService.fits(named(1, "Tuna Melt", 500, "sandwiches"), MealSlot.LUNCH)).isTrue();
         assertThat(MealPlanService.fits(named(2, "Turkey Club Sandwich", 500), MealSlot.LUNCH)).isTrue();
         assertThat(MealPlanService.fits(named(3, "Lentil Soup", 400, "soups-stews"), MealSlot.LUNCH)).isTrue();
         assertThat(MealPlanService.fits(named(4, "Green Curry", 700, "curries"), MealSlot.DINNER)).isTrue();
         assertThat(MealPlanService.fits(named(5, "Beef Stew", 700), MealSlot.DINNER)).isTrue();
-        assertThat(MealPlanService.fits(named(6, "Spinach Dip", 200, "dips"), MealSlot.SNACK)).isTrue();
         assertThat(MealPlanService.fits(named(7, "Mini Quiches", 200, "appetizers"), MealSlot.DINNER)).isFalse();
     }
 
     @Test
-    void drinksFitBreakfastAndSnackButNotLunchOrDinner() {
+    void drinksFitBreakfastButNotLunchOrDinner() {
         Recipe smoothie = named(1, "Berry Smoothie", 250, "smoothies", "beverages");
 
         assertThat(MealPlanService.fits(smoothie, MealSlot.BREAKFAST)).isTrue();
-        assertThat(MealPlanService.fits(smoothie, MealSlot.SNACK)).isTrue();
         assertThat(MealPlanService.fits(smoothie, MealSlot.LUNCH)).isFalse();
         assertThat(MealPlanService.fits(smoothie, MealSlot.DINNER)).isFalse();
     }
@@ -282,7 +302,7 @@ class MealPlanServiceTest {
     @Test
     void saucesDressingsAndCocktailsAreNeverAMeal() {
         for (String tag : List.of("sauces", "salsas", "salad-dressings", "cocktails", "jams-and-preserves")) {
-            Recipe recipe = named(1, "Breakfast Snack Something", 50, tag, "breakfast", "snacks");
+            Recipe recipe = named(1, "Breakfast Sandwich Something", 50, tag, "breakfast", "sandwiches");
             for (MealSlot slot : MealSlot.values()) {
                 assertThat(MealPlanService.fits(recipe, slot)).as(tag + " for " + slot).isFalse();
             }

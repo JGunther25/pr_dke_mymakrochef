@@ -917,7 +917,7 @@ class ChatHarnessTest {
                 "\"weekday\":\"" + tomorrow.getDayOfWeek().getDisplayName(java.time.format.TextStyle.FULL,
                         java.util.Locale.ENGLISH) + "\"",
                 "\"meal\":\"breakfast\"", "\"name\":\"Egg Salad\"", "\"leftOver\":{\"calories\":1500.0",
-                "\"repeatedMeals\":0");
+                "\"repeatedMeals\":0", "\"shareOfDailyGoals\":\"30%\"");
         assertThat(result).doesNotContain("ingredients", "steps");
     }
 
@@ -926,13 +926,13 @@ class ChatHarnessTest {
         MealPlan plan = onePlannedDay(LocalDate.now());
         when(mealPlanService.plan(any())).thenReturn(plan);
 
-        askForPlan("{\"start\":\"today\",\"days\":7,\"meals\":[\"Snack\",\"dinner\",\"breakfast\",\"dinner\"],"
+        askForPlan("{\"start\":\"today\",\"days\":7,\"meals\":[\"Dinner\",\"breakfast\",\"dinner\"],"
                 + "\"ingredients\":[\" Chicken \"]}", GOALS);
 
         MealPlanRequest sent = sentPlanRequest();
         assertThat(sent.startDate()).isEqualTo(LocalDate.now());
         assertThat(sent.days()).isEqualTo(7);
-        assertThat(sent.meals()).containsExactly(MealSlot.BREAKFAST, MealSlot.DINNER, MealSlot.SNACK);
+        assertThat(sent.meals()).containsExactly(MealSlot.BREAKFAST, MealSlot.DINNER);
         assertThat(sent.preferences()).containsExactly("chicken");
     }
 
@@ -983,6 +983,25 @@ class ChatHarnessTest {
 
         assertThat(sentContexts.get(1).get(3).content()).startsWith("Error: unknown meal brunch");
         verifyNoInteractions(mealPlanService);
+    }
+
+    @Test
+    void promptExplainsThatEachMealGetsItsShare() {
+        assertThat(ChatHarnessConstants.SYSTEM_PROMPT).contains("with dinner only the goal is 30 % of the day");
+    }
+
+    @Test
+    void mealPlanHasNoSnacks() {
+        askForPlan("{\"meals\":[\"breakfast\",\"snack\"]}", GOALS);
+
+        assertThat(sentContexts.get(1).get(3).content())
+                .isEqualTo("Error: unknown meal snack, use breakfast, lunch or dinner");
+        verifyNoInteractions(mealPlanService);
+    }
+
+    @Test
+    void promptSaysPlansHaveNoSnacks() {
+        assertThat(ChatHarnessConstants.SYSTEM_PROMPT).contains("if the user asks for snacks, plan without them");
     }
 
     @Test

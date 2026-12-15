@@ -11,21 +11,21 @@ import java.util.Set;
  * (Tabelle rezeptplaner.tag); die Namenswörter helfen nur bei Rezepten ohne passenden Tag. Namen werden wie bei der
  * Zutatensuche verglichen: ganze Wörter, einfache Plurale ("pancake" = "pancakes").
  *
- * @param share        Anteil am Tagesziel; wird auf die gewählten Mahlzeiten hochgerechnet
+ * @param share        Anteil am Tagesziel, auch wenn nur ein Teil der Mahlzeiten geplant wird
  * @param tags         Tags, die das Rezept als diese Mahlzeit ausweisen
  * @param nameWords    Wörter im Rezeptnamen, die das Rezept als diese Mahlzeit ausweisen
  * @param excludedTags Tags, mit denen ein Rezept für diese Mahlzeit nicht in Frage kommt
  */
 public enum MealSlot {
 
-    BREAKFAST(0.25,
+    BREAKFAST(0.30,
             Set.of("breakfast", "brunch", "pancakes-and-waffles", "omelets-and-frittatas", "granola-and-porridge",
                     "smoothies", "scones", "muffins", "quiche"),
             Set.of("breakfast", "brunch", "pancake", "waffle", "omelet", "omelette", "frittata", "oatmeal",
                     "porridge", "granola", "french toast", "smoothie"),
             MealTags.SWEETS),
 
-    LUNCH(0.35,
+    LUNCH(0.40,
             Set.of("lunch", "sandwiches", "brown-bag", "salads", "soups-stews", "burgers", "pizza"),
             Set.of("sandwich", "wrap", "panini", "soup"),
             MealTags.union(MealTags.SWEETS, MealTags.DRINKS, Set.of("side-dishes"))),
@@ -35,12 +35,7 @@ public enum MealSlot {
                     "pot-pie", "savory-pies", "steaks", "chili", "stews", "gumbo", "macaroni-and-cheese"),
             Set.of("casserole", "curry", "stew", "lasagna"),
             MealTags.union(MealTags.SWEETS, MealTags.DRINKS, Set.of("breakfast", "brunch", "pancakes-and-waffles",
-                    "granola-and-porridge", "appetizers"))),
-
-    SNACK(0.10,
-            Set.of("snacks", "appetizers", "finger-food", "dips", "smoothies", "shakes"),
-            Set.of("snack", "dip"),
-            Set.of("main-dish", "one-dish-meal", "casseroles"));
+                    "granola-and-porridge", "appetizers")));
 
     /**
      * Kein ganzes Gericht, sondern Zutat, Beilage zum Würzen oder Getränk mit Alkohol: passt zu keiner Mahlzeit.
