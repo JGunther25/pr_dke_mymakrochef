@@ -31,3 +31,6 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Lokale Zugangsdaten (DB_PASSWORD, GEMINI_API_KEY, ...) ###
+.env

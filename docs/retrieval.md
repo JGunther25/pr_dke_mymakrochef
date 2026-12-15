@@ -4,10 +4,10 @@ Petra (`petrahudkova`) ist für folgende GitHub-Issues zuständig:
 
 | Issue | Aufgabe | Stand in diesem Branch |
 | --- | --- | --- |
-| #10 / US-09 | Harte Filter | Nährwertgrenzen, Ernährungsform, Zeitlimit und Allergene implementiert; Filter aus dem Profil vorbereitet, Anbindung an den Chat offen |
-| #11 / US-10 | Hybride Suche | Offen; in Supabase gibt es bereits `search_tsv` (GIN-Index) und Embeddings (HNSW-Index) |
-| #12 / US-11 | Reranking | Gesamtscore aus Anfrage, Vorrat und Budget umgesetzt; Budget wird vom Chat noch nicht übergeben |
-| #13 / US-12 | Keine passenden Treffer | Mindestabdeckung, feste Antworten und Tests für leere bzw. ausgeschlossene Treffer umgesetzt |
+| #10 / US-09 | Harte Filter | Alle Filter umgesetzt, Filter kommen aus dem Profil; echter Chat-Lauf mit Trace am 14.12.2026 |
+| #11 / US-10 | Hybride Suche | Volltext + Vektor + RRF in der Datenbank; am 14.12.2026 gegen Supabase und Gemini geprüft |
+| #12 / US-11 | Reranking | Gesamtscore aus Anfrage, Vorrat und Restbudget, Score und Begründung im Tool-Ergebnis (#33, gemergt) |
+| #13 / US-12 | Keine passenden Treffer | Schwelle, `NO_MATCH` mit Grund, Ende-zu-Ende-Tests (#34, gemergt) |
 
 ## Anbindung an den Harness (Integration in `main`)
 
@@ -280,8 +280,99 @@ auf und gibt die Filter an das Tool `search_recipes` weiter (siehe "Anbindung an
 | 09.6 Kein Treffer → leere Menge | `RetrievalOutcome.FILTERS_EXCLUDED_ALL` | `AllergenFilterTest`, `RecipeHardFilterTest` |
 | 09.7 Unsichere Daten konservativ | Regel oben (`allergens_checked_at is null` → ausgeschlossen) | `AllergenFilterTest` (SQL-Text), Datenprüfung oben |
 
-Offen für den Abschluss von #10: ein Trace eines echten Chat-Laufs mit Profilfiltern
-(`traces/chat.jsonl` enthält noch keinen Lauf mit `filters`).
+### Echter Chat-Lauf mit Profil (14.12.2026)
+
+Für den Nachweis gibt es einen Testnutzer ohne Passwort (kann sich nicht anmelden, dient nur dem Profil):
+`0e5a0e09-0000-4000-8000-000000000009`, E-Mail `us09-trace@mymakrochef.invalid`, `user_profile.diet = vegetarian`,
+`user_allergen` = Milch. `ProfileFiltersLiveChatTest` schickt Nachrichten mit echtem Gemini und echter Datenbank
+durch den `ChatHarness`; jeder Lauf steht in `mymakrochef/traces/chat.jsonl` (Feld `filters` =
+`VEGETARIAN` + `milk`). Ergebnisse:
+
+| Nachricht | Tool-Ergebnis | Bewertung |
+| --- | --- | --- |
+| "What can I cook with chickpeas tonight?" | 3 Rezepte (Israeli Chickpea Salad, Roasted Chickpeas, Chickpea Curry), alle vegetarisch/vegan getaggt, keine Milch-Zutat | richtig |
+| "I want a pasta dish for dinner" | `NO_MATCH`, `FILTERS_EXCLUDED_ALL` | richtig: 73 Rezepte mit Pasta, 11 davon vegetarisch, alle 11 mit Milch-Zutat |
+| "What can I cook with chickpeas and rice tonight?" | `NO_MATCH`, `FILTERS_EXCLUDED_ALL` | richtig nach unseren Regeln, aber auffällig (siehe unten) |
+
+Die dritte Zeile ist ein guter Fall für die Fehleranalyse: Nur 2 Rezepte enthalten Kichererbsen **und** Reis,
+und keines hat den Tag `vegetarian`, obwohl beide fleischlos aussehen. Der Diätfilter verlangt den Tag
+(konservativ, wie bei den Allergenen). Fehlende Tags in den Food.com-Daten schließen also gültige Rezepte aus.
+Das ist eine bewusste Entscheidung (lieber ein Rezept zu wenig als ein falsches), kostet aber Recall.
+
+Der Test prüft nur, was der Server garantiert (kein Treffer verletzt das Profil); die Formulierung der
+Antwort hängt vom Modell ab.
+
+## Hybride Suche (#11 / US-10)
+
+Statt alle 2.000 Rezepte zu laden, holt `HybridRecipeSearch` die Kandidaten aus der Datenbank:
+
+1. **Volltext (AC-10.1):** `search_tsv @@ to_tsquery('english', ...)`, sortiert nach `ts_rank_cd`, höchstens 50.
+   Die Suchbegriffe werden mit ODER verknüpft, Wortgruppen als Phrase: `(chicken <-> breast) | (rice)`.
+   ODER, weil die Relevanzschwelle (60 % der Begriffe) erst danach geprüft wird. Nur Buchstaben und Ziffern
+   bleiben übrig, damit kein Begriff die tsquery-Syntax verändert. Index: GIN auf `search_tsv` (#6).
+2. **Vektor (AC-10.2):** Die Suchbegriffe (`"chicken, rice"`) werden mit `gemini-embedding-2`, 768 Werte,
+   eingebettet, also mit demselben Modell und derselben Länge wie in Kerstins `RecipeEmbedder` (#6).
+   Sortiert wird nach Kosinus-Abstand (`<=>`), höchstens 50.
+3. **Fusion (AC-10.3, AC-10.4):** Reciprocal Rank Fusion mit k = 60: Jedes Rezept bekommt pro Liste
+   1 / (60 + Rang), die Summe entscheidet; Duplikate werden über die Rezept-ID zusammengeführt. RRF statt
+   gewichteter Rohwerte, weil `ts_rank_cd` und Kosinus-Abstand verschiedene Skalen haben.
+4. **Kandidaten (AC-10.5):** Die besten 50 werden mit Zutaten geladen und gehen in dieser Reihenfolge weiter
+   an Relevanzschwelle, Filter und Reranking (unverändert).
+
+**Harte Filter (AC-10.6):** Beide Abfragen haben dieselben Bedingungen im `WHERE` (Zeit, Kalorien und Makros,
+Diät-Tag, Allergene mit der Regel aus AC-09.7). So greifen die Filter vor dem Limit von 50. Der
+`RetrievalService` prüft danach zusätzlich in Java (Zutatenprüfung bei vegetarisch/vegan, zweite
+Allergenprüfung). Ist das Ergebnis leer, wird einmal ohne Filter gesucht, nur um den Grund
+(`NOT_RELEVANT` oder `FILTERS_EXCLUDED_ALL`) zu bestimmen; diese Treffer werden nie zurückgegeben.
+
+**Fallback:** Ohne Gemini-Schlüssel oder wenn Gemini nicht antwortet, gibt es kein Embedding; die Suche läuft
+nur mit Volltext weiter, eine Warnung steht im Log.
+
+**Relevanzschwelle mit Vektor (AC-12.2):** Optional gilt ein Rezept auch dann als relevant, wenn sein
+Kosinus-Abstand höchstens `retrieval.semantic.max-distance` ist (z. B. Treffer für "pasta" mit `spaghetti`).
+Standard: aus. Der Wert wird mit den Anfragen des Golden Datasets kalibriert (US-17), weil Abstände zwischen
+einer kurzen Anfrage und einem langen Rezepttext anders ausfallen als zwischen zwei Rezepten
+(Rezept zu Rezept: ähnliche Rezepte etwa 0,16 bis 0,22).
+
+Geprüft in Supabase (10.12.2026): beide Abfragen mit allen Filtern ausgeführt; Volltext mit Filtern etwa 80 ms,
+mit Allergenfilter etwa 350 ms (Unterabfrage über alle Zutaten).
+
+### Echter Lauf gegen Supabase und Gemini (14.12.2026)
+
+`HybridSearchLiveTest` (nur lesend, startet nur mit `RETRIEVAL_LIVE=true`) hat zwei Fehler gezeigt, die die
+Unit-Tests mit Mocks nicht finden konnten. Beide sind behoben:
+
+1. **Zutaten wurden nicht geladen (LazyInitializationException).** `@EntityGraph` lädt nur die genannten
+   Felder sofort, alle anderen behandelt Hibernate dann als lazy, auch die Zutat in der Zutatenzeile. Im Chat
+   fiel das nicht auf, weil Spring während einer HTTP-Anfrage die Session offen hält (Open Session in View);
+   außerhalb (Evaluation, Tests) brach die Suche ab. Behoben: `ingredients.ingredient` im Entity-Graph und
+   `@Transactional(readOnly = true)` auf `RetrievalService`, damit Tags und Zutaten innerhalb der Suche
+   nachgeladen werden können.
+2. **Die Vektorsuche lieferte höchstens 40 statt 50 Kandidaten, mit Filtern noch weniger.** Postgres nutzt den
+   HNSW-Index; der liefert standardmäßig nur `hnsw.ef_search = 40` Nachbarn und filtert erst danach. Bei
+   "vegan" (88 von 2.000 Rezepten) wären von den 40 nächsten nur wenige übrig geblieben. Behoben: In der
+   Abfrage gilt `set local hnsw.ef_search = 50` und `hnsw.iterative_scan = strict_order` (pgvector 0.8.2):
+   Der Index sucht so lange weiter, bis nach den Filtern 50 Rezepte gefunden sind, die Reihenfolge bleibt exakt.
+   `set local` wirkt nur in dieser Transaktion.
+
+Ergebnis des Live-Tests: Embedding hat 768 Werte; "spaghetti, tomato" liefert in beiden Suchen Ranglisten
+(Volltext-Top 5 und Vektor-Top 5 teilen 2 Rezepte, RRF vereint sie), vegane Vektorsuche liefert 50; "chickpeas"
+vegetarisch ohne Milch → 5 Treffer, alle mit Tag und ohne Milch-Zutat; "pasta" vegetarisch ohne Milch →
+`FILTERS_EXCLUDED_ALL`; "xylophone, tractor" → `NOT_RELEVANT`, obwohl die Vektorsuche immer 50 nächste
+Nachbarn liefert (die 60-%-Schwelle verwirft sie).
+
+### Stand der Akzeptanzkriterien US-10
+
+| AC | Umsetzung | Test |
+| --- | --- | --- |
+| 10.1 Lexikalische Suche | `JdbcHybridQueries.lexical` (tsvector, `ts_rank_cd`) | `JdbcHybridQueriesTest`, SQL in Supabase geprüft |
+| 10.2 Vektorsuche | `GeminiQueryEmbedder` + `JdbcHybridQueries.vector` | `HybridRecipeSearchTest`; live: `HybridSearchLiveTest` (Embedding 768 Werte, 50 Kandidaten auch mit Filter) |
+| 10.3 RRF | `RrfFusion`, k = 60 | `RrfFusionTest` (von Hand nachrechenbar) |
+| 10.4 Duplikate entfernen | RRF über Rezept-ID | `RrfFusionTest` |
+| 10.5 30 bis 50 Kandidaten | je Abfrage 50, nach Fusion 50 | `HybridRecipeSearchTest`; live: `HybridSearchLiveTest` |
+| 10.6 Harte Filter bleiben erhalten | Filter im SQL beider Abfragen + Java-Prüfung | `JdbcHybridQueriesTest`, `HybridRetrievalServiceTest`; live: vegetarisch + Milch |
+
+Offen: die Kalibrierung von `retrieval.semantic.max-distance` mit dem Golden Dataset (US-17).
 
 ## Offene Abhängigkeiten
 
@@ -291,8 +382,8 @@ Offen für den Abschluss von #10: ein Trace eines echten Chat-Laufs mit Profilfi
 - #8 / US-07 (Luisa): Suchoberfläche und Anbindung an den API-Vertrag.
 - #17–#20: gemeinsame Aufgaben zu Golden Dataset, Evaluation, Tracing und Integration.
 
-Die Suche lädt für den kleinen Prototyp weiterhin alle Rezepte. Die Verlagerung in
-die Datenbanksuche folgt mit #11; die verbindlichen Filter müssen dort erhalten bleiben.
+Seit #11 sucht die Anwendung in der Datenbank (siehe "Hybride Suche"). Der Konstruktor
+`RetrievalService(RecipeRepository, ...)` lädt weiterhin alle Rezepte; er dient den Tests und als Vergleich in US-17.
 
 ## Tests
 
@@ -303,6 +394,18 @@ Im Backend-Verzeichnis:
 ```
 
 Die Tests benötigen weder Datenbank noch Gemini.
+
+Live-Tests gegen die echte Datenbank und Gemini (brauchen `DB_PASSWORD`, `GEMINI_API_KEY` und
+`SUPABASE_PUBLISHABLE_KEY` als Umgebungsvariablen, z. B. aus einer lokalen `.env`, die in `.gitignore` steht):
+
+```sh
+set -a; . ./.env; set +a
+RETRIEVAL_LIVE=true ./mvnw test -Dtest=HybridSearchLiveTest     # nur lesend
+CHAT_LIVE=true ./mvnw test -Dtest=ProfileFiltersLiveChatTest    # schreibt Traces nach traces/chat.jsonl
+```
+
+Ohne `RETRIEVAL_LIVE`/`CHAT_LIVE` werden beide übersprungen. (`MymakrochefApplicationTests` startet die ganze
+Anwendung und braucht die Variablen schon immer.)
 
 - `RecipeHardFilterTest`: Grenzen, unbekannte Werte, Ernährungsformen, kombinierte Filter,
   JSON-Format der Filter, Filter vor dem Ergebnislimit, keine Lockerung bei leerem Ergebnis.
