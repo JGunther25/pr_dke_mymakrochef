@@ -18,8 +18,9 @@ public interface RecipeRepository extends JpaRepository<Recipe, Long> {
     List<Recipe> findAllWithIngredients();
 
     /**
-     * Die Rezepte mit diesen IDs samt Zutatenzeilen und Zutaten, in beliebiger Reihenfolge (hybride Suche, #11).
-     * "ingredients.ingredient" muss im Graph stehen, sonst behandelt Hibernate die Zutat als lazy.
+     * Die Rezepte mit diesen IDs samt Zutatenzeilen und Zutaten, in beliebiger Reihenfolge: für die hybride Suche (#11)
+     * und für die Rezepte aus früheren Chat-Antworten. "ingredients.ingredient" muss im Graph stehen, sonst behandelt
+     * Hibernate die Zutat als lazy.
      */
     @EntityGraph(attributePaths = {"ingredients", "ingredients.ingredient"})
     List<Recipe> findByIdIn(Collection<Long> ids);

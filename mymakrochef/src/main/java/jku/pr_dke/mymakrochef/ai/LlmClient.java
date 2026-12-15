@@ -65,7 +65,9 @@ public class LlmClient {
                 try {
                     LlmResult result = call(provider, model, messages, tools);
                     cooldownUntil.remove(key);
-                    System.out.println("[LLM] Antwort von " + key);
+                    System.out.println("[LLM] Antwort von " + key + (result.toolCalls().isEmpty() ? ""
+                            : ", Tools: " + result.toolCalls().stream()
+                                    .map(call -> call.name() + call.arguments()).toList()));
                     return result;
                 } catch (RuntimeException e) {
                     System.out.println("[LLM] " + key + " fehlgeschlagen: " + errorText(e));

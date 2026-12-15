@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -42,6 +43,7 @@ public class RetrievalService {
             "that", "this", "about", "any", "give", "show", "find", "like", "would", "could",
             "how", "looking", "today", "tonight", "use", "recommend", "suggest", "suggestion");
 
+    private final RecipeRepository recipeRepository;
     private final RecipeCandidateSource candidateSource;
     private final RecipeAllergenLookup allergenLookup;
     private final Double maxSemanticDistance;
@@ -54,16 +56,27 @@ public class RetrievalService {
      *                            bis der Wert mit dem Golden Dataset kalibriert ist)
      */
     @Autowired
-    public RetrievalService(RecipeCandidateSource candidateSource, RecipeAllergenLookup allergenLookup,
+    public RetrievalService(RecipeRepository recipeRepository, RecipeCandidateSource candidateSource,
+                            RecipeAllergenLookup allergenLookup,
                             @Value("${retrieval.semantic.max-distance:#{null}}") Double maxSemanticDistance) {
+        this.recipeRepository = recipeRepository;
         this.candidateSource = candidateSource;
         this.allergenLookup = allergenLookup;
         this.maxSemanticDistance = maxSemanticDistance;
     }
 
+    /**
+     * Nur für Tests der Suche mit einer eigenen Kandidatenquelle: ohne Repository, daher gehen
+     * {@link #allowedRecipes} und {@link #recipesByIds} hier nicht.
+     */
+    RetrievalService(RecipeCandidateSource candidateSource, RecipeAllergenLookup allergenLookup,
+                     Double maxSemanticDistance) {
+        this(null, candidateSource, allergenLookup, maxSemanticDistance);
+    }
+
     /** Ohne Datenbanksuche: alle Rezepte als Kandidaten, Filter nur in Java (Tests, Vergleich in US-17). */
     public RetrievalService(RecipeRepository recipeRepository, RecipeAllergenLookup allergenLookup) {
-        this((terms, filters) -> recipeRepository.findAllWithIngredients().stream()
+        this(recipeRepository, (terms, filters) -> recipeRepository.findAllWithIngredients().stream()
                 .map(recipe -> new RecipeCandidate(recipe, null))
                 .toList(), allergenLookup, null);
     }
@@ -149,6 +162,29 @@ public class RetrievalService {
             return false;
         }
         return !relevant(candidateSource.candidates(searchTerms, null), searchTerms).isEmpty();
+    }
+
+    /**
+     * Alle Rezepte, die die verbindlichen Filter (Ernährungsform, Grenzwerte, Allergene) erfüllen,
+     * ohne Suchbegriffe und ohne Bewertung. Grundlage für den Essensplan, der selbst auswählt.
+     * Filtert wie {@link #searchTerms}; ändern sich dort die Filter, muss diese Methode mitgezogen werden.
+     *
+     * @param filters verbindliche Filter; {@code null} heißt keine Filter
+     */
+    public List<Recipe> allowedRecipes(RecipeFilters filters) {
+        List<Recipe> recipes = recipeRepository.findAllWithIngredients();
+        Set<Long> allergenExcluded = recipes.isEmpty() || filters == null
+                ? Set.of()
+                : allergenLookup.recipeIdsToExclude(filters.allergens());
+        return recipes.stream()
+                .filter(recipe -> !allergenExcluded.contains(recipe.getId()))
+                .filter(recipe -> RecipeHardFilter.matches(recipe, filters))
+                .toList();
+    }
+
+    /** Die Rezepte mit diesen ids, ohne Filter (sie wurden schon gefiltert, als sie gezeigt wurden). */
+    public List<Recipe> recipesByIds(Collection<Long> ids) {
+        return ids == null || ids.isEmpty() ? List.of() : recipeRepository.findByIdIn(ids);
     }
 
     /** Die Wörter der Nachricht ohne Füllwörter und ohne Wörter mit weniger als 3 Buchstaben. */

@@ -19,6 +19,7 @@ import jku.pr_dke.mymakrochef.retrieval.ProfileFilters;
 import jku.pr_dke.mymakrochef.retrieval.RetrievalService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import jku.pr_dke.mymakrochef.mealplan.MealPlanService;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockMakers;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -64,7 +65,7 @@ class NoMatchChatTest {
                 codes -> codes.isEmpty() ? Set.of() : excludedByAllergens);
         return new ChatHarness(new RecipeSearchService(retrieval), llm, traceWriter,
                 new HarnessProperties(6, 500, 100_000, Duration.ofSeconds(30)), new NutritionService(),
-                profileFilters);
+                profileFilters, mock(MealPlanService.class));
     }
 
     /** Das Modell sucht einmal mit den gegebenen Argumenten und antwortet dann. */
