@@ -21,6 +21,7 @@ import jku.pr_dke.mymakrochef.retrieval.ProfileFilters;
 import jku.pr_dke.mymakrochef.retrieval.RetrievalService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import jku.pr_dke.mymakrochef.mealplan.MealPlanService;
 import org.mockito.MockMakers;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -96,7 +97,11 @@ class RecipeSearchServiceTest {
         assertThat(hits).extracting(hit -> hit.recipe().getId()).containsExactly(2L);
 
         List<ScoredRecipe> eggsOnly = search.search(Set.of("egg"), Set.of(), null).hits();
-        assertThat(eggsOnly).hasSize(RecipeSearchService.MAX_RECIPES);
+        assertThat(eggsOnly).hasSize(RecipeSearchService.DEFAULT_RECIPES);
+
+        // Mit einer Anzahl kommen genau so viele, aber nie mehr als MAX_RECIPES
+        assertThat(search.search(Set.of("egg"), Set.of(), null, null, 1).hits()).hasSize(1);
+        assertThat(search.search(Set.of("egg"), Set.of(), null, null, 99).hits()).hasSize(RecipeSearchService.MAX_RECIPES);
     }
 
     @Test
@@ -159,7 +164,7 @@ class RecipeSearchServiceTest {
                 new LlmResult("Try recipe 1!", "gemini/test", 80, 20));
         ChatHarness harness = new ChatHarness(search, llm, mock(TraceWriter.class),
                 new HarnessProperties(6, 500, 100_000, Duration.ofSeconds(30)), new NutritionService(),
-                mock(ProfileFilters.class));
+                mock(ProfileFilters.class), mock(MealPlanService.class));
 
         ChatResponse response = harness.handle(new ChatRequest("something with eggs",
                 List.of(new PantryItem("Eggs", 2.0, "pcs", true)), null));
